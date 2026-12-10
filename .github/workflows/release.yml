@@ -63,14 +63,17 @@ jobs:
           cargo build --locked --release
           strip target/release/aurora-toolbox
 
-      - name: Package release archive
+      - name: Package release artifacts
         id: package
         shell: bash
         run: |
           if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
             VERSION="${GITHUB_REF_NAME}"
+            DEB_VERSION="${GITHUB_REF_NAME#v}"
           else
             VERSION="dev-${GITHUB_SHA:0:7}"
+            CARGO_VERSION="$(awk -F'"' '/^version *= *"/ { print $2; exit }' Cargo.toml)"
+            DEB_VERSION="${CARGO_VERSION}~dev.${GITHUB_SHA:0:7}"
           fi
           ARCHIVE_BASE="aurora-toolbox-${VERSION}-linux-x86_64"
           STAGE_DIR="dist/${ARCHIVE_BASE}"
@@ -81,8 +84,13 @@ jobs:
           cp README.md "${STAGE_DIR}/"
           tar -C dist -czf "dist/${ARCHIVE_BASE}.tar.gz" "${ARCHIVE_BASE}"
           (cd dist && sha256sum "${ARCHIVE_BASE}.tar.gz" > "${ARCHIVE_BASE}.tar.gz.sha256")
+
+          ./scripts/build-deb.sh "${DEB_VERSION}" dist
+          ARCH="$(dpkg --print-architecture)"
           echo "archive=dist/${ARCHIVE_BASE}.tar.gz" >> "$GITHUB_OUTPUT"
           echo "checksum=dist/${ARCHIVE_BASE}.tar.gz.sha256" >> "$GITHUB_OUTPUT"
+          echo "deb=dist/aurora-toolbox_${DEB_VERSION}_${ARCH}.deb" >> "$GITHUB_OUTPUT"
+          echo "deb_checksum=dist/aurora-toolbox_${DEB_VERSION}_${ARCH}.deb.sha256" >> "$GITHUB_OUTPUT"
 
       - name: Upload workflow artifacts
         uses: actions/upload-artifact@v4
@@ -91,6 +99,8 @@ jobs:
           path: |
             ${{ steps.package.outputs.archive }}
             ${{ steps.package.outputs.checksum }}
+            ${{ steps.package.outputs.deb }}
+            ${{ steps.package.outputs.deb_checksum }}
 
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
@@ -100,3 +110,5 @@ jobs:
           files: |
             ${{ steps.package.outputs.archive }}
             ${{ steps.package.outputs.checksum }}
+            ${{ steps.package.outputs.deb }}
+            ${{ steps.package.outputs.deb_checksum }}
