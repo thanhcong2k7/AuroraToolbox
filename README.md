@@ -5,7 +5,7 @@ A native Linux desktop toolbox built in Rust with GTK4 and WebKitGTK 6.0.
 ## Extensions
 
 ### Document
-- **Markdown Viewer** — Live preview, Split, and Raw editing modes with drag-and-drop and clipboard paste support.
+- **Markdown Viewer** - Live preview, Split, and Raw editing modes with drag-and-drop and clipboard paste support.
 
 ### Utilities
 - **QR Encoder / Decoder** — Live QR generation (PNG/SVG export, clipboard copy) and dual-engine (`rxing` + `rqrr`) multi-stage decoding for real-world photos, screenshots, and `otpauth://` payloads.
