@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=AuroraToolbox
+Comment=Native Linux desktop toolbox for Markdown, Audio Studio, QR, Authenticator, Media Downloader, and Image Studio
+Exec=aurora-toolbox
+Icon=com.auroratoolbox.app
+Terminal=false
+Type=Application
+Categories=Utility;AudioVideo;Graphics;
+StartupWMClass=com.auroratoolbox.app

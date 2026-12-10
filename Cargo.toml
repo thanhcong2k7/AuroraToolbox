@@ -1,0 +1,24 @@
+[package]
+name = "aurora-toolbox"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+gtk4 = { version = "0.9", features = ["gnome_42"] }
+webkit6 = "0.4"
+pulldown-cmark = "0.13"
+symphonia = { version = "0.5", features = ["all"] }
+cpal = "0.18"
+rustfft = "6"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+qrcode = "0.14"
+rqrr = "0.11"
+rxing = { version = "0.9", default-features = false, features = ["qrcode", "decoders", "multi_barcode_readers", "encoding_rs"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "webp", "gif", "tiff"] }
+kamadak-exif = "0.6"
+tract-onnx = { version = "0.23", default-features = false }
+hmac = "0.12"
+sha1 = "0.10"
+sha2 = "0.10"
+data-encoding = "2"
