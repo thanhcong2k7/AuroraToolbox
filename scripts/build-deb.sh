@@ -37,6 +37,24 @@ install -Dm644 "assets/logo.png" \
 install -Dm644 "README.md" \
   "${PKG_DIR}/usr/share/doc/aurora-toolbox/README.md"
 
+install -d -m755 "${PKG_DIR}/usr/lib/systemd/user"
+cat > "${PKG_DIR}/usr/lib/systemd/user/aurora-toolbox-reminders.service" <<'EOF'
+[Unit]
+Description=AuroraToolbox Calendar Reminder Daemon
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/aurora-toolbox --reminder-daemon
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target
+EOF
+chmod 644 "${PKG_DIR}/usr/lib/systemd/user/aurora-toolbox-reminders.service"
+
 INSTALLED_SIZE="$(du -sk "${PKG_DIR}/usr" | awk '{print $1}')"
 
 install -d -m755 "${PKG_DIR}/DEBIAN"
@@ -71,8 +89,24 @@ if command -v gtk-update-icon-cache >/dev/null 2>&1; then
   gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || true
 fi
 EOF
+  if [ "${script}" = "postinst" ]; then
+    cat >> "${PKG_DIR}/DEBIAN/${script}" <<'EOF'
+if command -v systemctl >/dev/null 2>&1; then
+  systemctl --global enable aurora-toolbox-reminders.service >/dev/null 2>&1 || true
+fi
+EOF
+  fi
   chmod 755 "${PKG_DIR}/DEBIAN/${script}"
 done
+
+cat > "${PKG_DIR}/DEBIAN/prerm" <<'EOF'
+#!/bin/sh
+set -e
+if [ "$1" = "remove" ] && command -v systemctl >/dev/null 2>&1; then
+  systemctl --global disable aurora-toolbox-reminders.service >/dev/null 2>&1 || true
+fi
+EOF
+chmod 755 "${PKG_DIR}/DEBIAN/prerm"
 
 mkdir -p "${OUTPUT_DIR}"
 DEB_FILENAME="aurora-toolbox_${DEB_VERSION}_${ARCH}.deb"

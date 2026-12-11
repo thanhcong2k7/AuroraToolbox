@@ -160,6 +160,49 @@ const APP_CSS: &str = r#"
     border-radius: 99px;
     border: 1px solid alpha(@borders, 0.75);
 }
+
+.cal-cat-general {
+    background-color: alpha(#8b949e, 0.18);
+    color: #c9d1d9;
+}
+
+.cal-cat-work {
+    background-color: alpha(#38bdf8, 0.18);
+    color: #38bdf8;
+}
+
+.cal-cat-personal {
+    background-color: alpha(#3fb950, 0.18);
+    color: #3fb950;
+}
+
+.cal-cat-meeting {
+    background-color: alpha(#a371f7, 0.18);
+    color: #c297ff;
+}
+
+.cal-cat-deadline {
+    background-color: alpha(#f85149, 0.2);
+    color: #ff7b72;
+}
+
+.cal-event-done {
+    text-decoration: line-through;
+    opacity: 0.58;
+}
+
+.cal-daemon-on {
+    background-color: alpha(#3fb950, 0.18);
+    color: #3fb950;
+    border-color: alpha(#3fb950, 0.45);
+    font-weight: 600;
+}
+
+.cal-daemon-off {
+    background-color: alpha(#d29922, 0.15);
+    color: #d29922;
+    border-color: alpha(#d29922, 0.4);
+}
 "#;
 
 fn register_app_icon(display: &gdk::Display) {
@@ -203,6 +246,27 @@ fn load_app_css() {
 }
 
 fn main() -> gtk4::glib::ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == "--reminder-daemon") {
+        if let Err(err) = tools::calendar::run_reminder_daemon() {
+            eprintln!("AuroraToolbox reminder daemon error: {err}");
+            return gtk4::glib::ExitCode::FAILURE;
+        }
+        return gtk4::glib::ExitCode::SUCCESS;
+    }
+    if args.iter().any(|a| a == "--check-reminders") {
+        match tools::calendar::check_and_notify_default() {
+            Ok(due) => {
+                println!("Checked reminders: {} due", due.len());
+                return gtk4::glib::ExitCode::SUCCESS;
+            }
+            Err(err) => {
+                eprintln!("AuroraToolbox reminder check error: {err}");
+                return gtk4::glib::ExitCode::FAILURE;
+            }
+        }
+    }
+
     let app = Application::builder().application_id(APP_ID).build();
 
     app.connect_startup(|_| load_app_css());

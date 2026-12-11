@@ -1,5 +1,7 @@
 pub mod audio;
 pub mod authenticator_view;
+pub mod calendar;
+pub mod calendar_view;
 pub mod image_ops;
 pub mod image_view;
 pub mod markdown;
@@ -65,6 +67,12 @@ pub fn default_extensions() -> Vec<ExtensionInfo> {
             id: "image-studio",
             title: "Image Studio",
             icon_name: "image-x-generic-symbolic",
+            category: ExtensionCategory::Utilities,
+        },
+        ExtensionInfo {
+            id: "calendar-planner",
+            title: "Calendar Planner",
+            icon_name: "x-office-calendar-symbolic",
             category: ExtensionCategory::Utilities,
         },
         ExtensionInfo {
