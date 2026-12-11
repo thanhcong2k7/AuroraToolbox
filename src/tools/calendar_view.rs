@@ -521,7 +521,7 @@ fn refresh_agenda(ui: &Rc<PlannerUi>) {
     }
 }
 
-pub fn build_calendar_view(_window: &ApplicationWindow) -> GtkBox {
+pub fn build_calendar_view(window: &ApplicationWindow) -> GtkBox {
     let today = Local::now().date_naive();
 
     let root = GtkBox::builder()
@@ -1251,6 +1251,11 @@ pub fn build_calendar_view(_window: &ApplicationWindow) -> GtkBox {
             glib::ControlFlow::Continue
         });
     }
+
+    let ui_keep = RefCell::new(Some(ui));
+    window.connect_destroy(move |_| {
+        ui_keep.borrow_mut().take();
+    });
 
     root
 }
