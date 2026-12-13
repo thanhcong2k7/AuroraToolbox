@@ -8,6 +8,8 @@ pub mod markdown;
 pub mod markdown_viewer;
 pub mod qr;
 pub mod qr_view;
+pub mod tasks;
+pub mod tasks_view;
 pub mod totp;
 pub mod ytdlp;
 pub mod ytdlp_view;
@@ -73,6 +75,12 @@ pub fn default_extensions() -> Vec<ExtensionInfo> {
             id: "calendar-planner",
             title: "Calendar Planner",
             icon_name: "x-office-calendar-symbolic",
+            category: ExtensionCategory::Utilities,
+        },
+        ExtensionInfo {
+            id: "task-manager",
+            title: "Task Manager",
+            icon_name: "view-list-symbolic",
             category: ExtensionCategory::Utilities,
         },
         ExtensionInfo {

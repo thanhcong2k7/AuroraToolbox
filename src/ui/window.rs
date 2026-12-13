@@ -15,7 +15,7 @@ use crate::tools::audio::{
 use crate::tools::totp::AuthenticatorStore;
 use crate::tools::{
     ExtensionCategory, authenticator_view, calendar_view, default_extensions, image_view,
-    markdown_viewer, qr_view, ytdlp_view,
+    markdown_viewer, qr_view, tasks_view, ytdlp_view,
 };
 use crate::ui::sidebar;
 
@@ -84,18 +84,20 @@ pub fn build_window(app: &Application) -> ApplicationWindow {
     let md_viewer = markdown_viewer::build_markdown_viewer(&window);
     main_stack.add_named(&md_viewer, Some("markdown-viewer"));
 
-    // Utilities Extensions: QR Studio + Authenticator + Media Downloader + Image Studio + Calendar Planner
+    // Utilities Extensions: QR Studio + Authenticator + Media Downloader + Image Studio + Calendar Planner + Task Manager
     let auth_store = AuthenticatorStore::load_default();
     let qr_ext = qr_view::build_qr_view(&window, &auth_store);
     let auth_ext = authenticator_view::build_authenticator_view(&window, &auth_store);
     let ytdlp_ext = ytdlp_view::build_ytdlp_view(&window);
     let image_ext = image_view::build_image_view(&window);
     let calendar_ext = calendar_view::build_calendar_view(&window);
+    let tasks_ext = tasks_view::build_tasks_view(&window);
     main_stack.add_named(&qr_ext, Some("qr-studio"));
     main_stack.add_named(&auth_ext.widget, Some("authenticator"));
     main_stack.add_named(&ytdlp_ext, Some("media-downloader"));
     main_stack.add_named(&image_ext, Some("image-studio"));
     main_stack.add_named(&calendar_ext, Some("calendar-planner"));
+    main_stack.add_named(&tasks_ext, Some("task-manager"));
 
     // Audio Studio Host (shared AudioDeck + 5 sub-extensions)
     let audio_session = AudioSession::new();

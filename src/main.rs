@@ -203,6 +203,53 @@ const APP_CSS: &str = r#"
     color: #d29922;
     border-color: alpha(#d29922, 0.4);
 }
+
+.task-prio-low {
+    background-color: alpha(#8b949e, 0.18);
+    color: #9ea7b3;
+}
+
+.task-prio-normal {
+    background-color: alpha(#38bdf8, 0.16);
+    color: #38bdf8;
+}
+
+.task-prio-high {
+    background-color: alpha(#d29922, 0.2);
+    color: #e3b341;
+}
+
+.task-prio-urgent {
+    background-color: alpha(#f85149, 0.22);
+    color: #ff7b72;
+    font-weight: 700;
+}
+
+.task-status-queued {
+    background-color: alpha(#8b949e, 0.14);
+    color: #c9d1d9;
+}
+
+.task-status-progress {
+    background-color: alpha(#3fb950, 0.18);
+    color: #3fb950;
+    font-weight: 600;
+}
+
+.task-status-blocked {
+    background-color: alpha(#f85149, 0.16);
+    color: #ffa198;
+}
+
+.task-status-done {
+    background-color: alpha(#3fb950, 0.1);
+    color: #7ee787;
+}
+
+.task-done-title {
+    text-decoration: line-through;
+    opacity: 0.58;
+}
 "#;
 
 fn register_app_icon(display: &gdk::Display) {
