@@ -135,6 +135,7 @@ jobs:
           msystem: UCRT64
           update: true
           install: >-
+            zip
             mingw-w64-ucrt-x86_64-gcc
             mingw-w64-ucrt-x86_64-pkgconf
             mingw-w64-ucrt-x86_64-gtk4
@@ -166,7 +167,12 @@ jobs:
           fi
           ARCHIVE_BASE="aurora-toolbox-${VERSION}-windows-x86_64"
           STAGE_DIR="dist/${ARCHIVE_BASE}"
-          mkdir -p "${STAGE_DIR}/assets" "${STAGE_DIR}/share/glib-2.0" "${STAGE_DIR}/share/icons" "${STAGE_DIR}/lib"
+          mkdir -p \
+            "${STAGE_DIR}/assets" \
+            "${STAGE_DIR}/share/glib-2.0/schemas" \
+            "${STAGE_DIR}/share/icons/Adwaita" \
+            "${STAGE_DIR}/share/icons/hicolor" \
+            "${STAGE_DIR}/lib"
 
           cp target/release/aurora-toolbox.exe "${STAGE_DIR}/"
           cp assets/logo.png "${STAGE_DIR}/assets/"
@@ -186,20 +192,26 @@ jobs:
             fi
           done
 
-          if [ -d /ucrt64/share/glib-2.0/schemas ]; then
-            cp -r /ucrt64/share/glib-2.0/schemas "${STAGE_DIR}/share/glib-2.0/"
+          if [ -f /ucrt64/share/glib-2.0/schemas/gschemas.compiled ]; then
+            cp /ucrt64/share/glib-2.0/schemas/gschemas.compiled "${STAGE_DIR}/share/glib-2.0/schemas/"
           fi
           if [ -d /ucrt64/lib/gdk-pixbuf-2.0 ]; then
             cp -r /ucrt64/lib/gdk-pixbuf-2.0 "${STAGE_DIR}/lib/"
+            find "${STAGE_DIR}/lib/gdk-pixbuf-2.0" -name '*.dll.a' -delete
           fi
-          for theme in Adwaita hicolor; do
-            if [ -d "/ucrt64/share/icons/${theme}" ]; then
-              cp -r "/ucrt64/share/icons/${theme}" "${STAGE_DIR}/share/icons/"
+          for f in index.theme icon-theme.cache; do
+            if [ -f "/ucrt64/share/icons/Adwaita/${f}" ]; then
+              cp "/ucrt64/share/icons/Adwaita/${f}" "${STAGE_DIR}/share/icons/Adwaita/"
             fi
           done
+          if [ -d /ucrt64/share/icons/Adwaita/symbolic ]; then
+            cp -r /ucrt64/share/icons/Adwaita/symbolic "${STAGE_DIR}/share/icons/Adwaita/"
+          fi
+          if [ -f /ucrt64/share/icons/hicolor/index.theme ]; then
+            cp /ucrt64/share/icons/hicolor/index.theme "${STAGE_DIR}/share/icons/hicolor/"
+          fi
 
-          powershell.exe -NoProfile -Command \
-            "Compress-Archive -Path 'dist/${ARCHIVE_BASE}' -DestinationPath 'dist/${ARCHIVE_BASE}.zip' -Force"
+          (cd dist && zip -qr "${ARCHIVE_BASE}.zip" "${ARCHIVE_BASE}")
           (cd dist && sha256sum "${ARCHIVE_BASE}.zip" > "${ARCHIVE_BASE}.zip.sha256")
 
           echo "archive=dist/${ARCHIVE_BASE}.zip" >> "$GITHUB_OUTPUT"
