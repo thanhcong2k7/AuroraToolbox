@@ -9,7 +9,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use chrono::{Datelike, Duration as ChronoDuration, Local, NaiveDate, NaiveDateTime, NaiveTime};
 use serde::{Deserialize, Serialize};
 
+#[cfg(not(target_os = "windows"))]
 pub const SERVICE_NAME: &str = "aurora-toolbox-reminders.service";
+#[cfg(not(target_os = "windows"))]
 const SYSTEM_SERVICE_PATH: &str = "/usr/lib/systemd/user/aurora-toolbox-reminders.service";
 const SYSTEM_ICON_PATH: &str = "/usr/share/icons/hicolor/512x512/apps/com.auroratoolbox.app.png";
 
@@ -394,6 +396,8 @@ pub fn check_due_reminders_at(
 
 fn xdg_config_home() -> PathBuf {
     std::env::var_os("XDG_CONFIG_HOME")
+        .or_else(|| std::env::var_os("APPDATA"))
+        .or_else(|| std::env::var_os("LOCALAPPDATA"))
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
         .unwrap_or_else(|| PathBuf::from("."))
@@ -401,6 +405,7 @@ fn xdg_config_home() -> PathBuf {
 
 fn xdg_data_home() -> PathBuf {
     std::env::var_os("XDG_DATA_HOME")
+        .or_else(|| std::env::var_os("LOCALAPPDATA"))
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local").join("share")))
         .unwrap_or_else(|| PathBuf::from("."))
@@ -576,23 +581,53 @@ pub fn send_desktop_notification(reminder: &DueReminder) -> Result<(), String> {
     }
 
     let summary = format!("AuroraToolbox: {}", reminder.title);
-    let mut cmd = Command::new("notify-send");
-    cmd.args(["-a", "AuroraToolbox", "-u", "normal", "-c", "x-office.calendar"]);
-    if let Some(icon_path) = ensure_notification_icon() {
-        cmd.arg("-i").arg(icon_path);
-    } else {
-        cmd.args(["-i", "x-office-calendar-symbolic"]);
-    }
-    cmd.arg(summary).arg(body);
 
-    let output = cmd
-        .output()
-        .map_err(|e| format!("Failed to invoke notify-send: {e}"))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("notify-send failed: {}", stderr.trim()));
+    #[cfg(not(target_os = "windows"))]
+    {
+        let mut cmd = Command::new("notify-send");
+        cmd.args(["-a", "AuroraToolbox", "-u", "normal", "-c", "x-office.calendar"]);
+        if let Some(icon_path) = ensure_notification_icon() {
+            cmd.arg("-i").arg(icon_path);
+        } else {
+            cmd.args(["-i", "x-office-calendar-symbolic"]);
+        }
+        cmd.arg(summary).arg(body);
+
+        let output = cmd
+            .output()
+            .map_err(|e| format!("Failed to invoke notify-send: {e}"))?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(format!("notify-send failed: {}", stderr.trim()));
+        }
+        Ok(())
     }
-    Ok(())
+
+    #[cfg(target_os = "windows")]
+    {
+        let ps_title = summary.replace('\'', "''");
+        let ps_body = body.replace('\r', "").replace('\n', " - ").replace('\'', "''");
+        let script = format!(
+            "Add-Type -AssemblyName System.Windows.Forms; \
+             $n = New-Object System.Windows.Forms.NotifyIcon; \
+             $n.Icon = [System.Drawing.SystemIcons]::Information; \
+             $n.BalloonTipTitle = '{ps_title}'; \
+             $n.BalloonTipText = '{ps_body}'; \
+             $n.Visible = $true; \
+             $n.ShowBalloonTip(7000); \
+             Start-Sleep -Milliseconds 1500; \
+             $n.Dispose()"
+        );
+        let output = Command::new("powershell")
+            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script])
+            .output()
+            .map_err(|e| format!("Failed to invoke PowerShell notification: {e}"))?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(format!("Notification failed: {}", stderr.trim()));
+        }
+        Ok(())
+    }
 }
 
 pub fn send_test_notification() -> Result<(), String> {
@@ -642,12 +677,26 @@ fn pid_is_running_daemon(pid: u32) -> bool {
     if pid == 0 || pid == std::process::id() {
         return false;
     }
-    let cmdline_path = PathBuf::from(format!("/proc/{pid}/cmdline"));
-    let Ok(raw) = fs::read(&cmdline_path) else {
-        return false;
-    };
-    let text = String::from_utf8_lossy(&raw);
-    text.contains("--reminder-daemon")
+    #[cfg(not(target_os = "windows"))]
+    {
+        let cmdline_path = PathBuf::from(format!("/proc/{pid}/cmdline"));
+        let Ok(raw) = fs::read(&cmdline_path) else {
+            return false;
+        };
+        let text = String::from_utf8_lossy(&raw);
+        text.contains("--reminder-daemon")
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let filter = format!("PID eq {pid}");
+        Command::new("tasklist")
+            .args(["/FI", &filter, "/NH"])
+            .output()
+            .is_ok_and(|o| {
+                let txt = String::from_utf8_lossy(&o.stdout);
+                txt.contains("aurora-toolbox")
+            })
+    }
 }
 
 struct PidFileGuard {
@@ -703,6 +752,7 @@ WantedBy=default.target\n"
     )
 }
 
+#[cfg(not(target_os = "windows"))]
 fn user_systemd_unit_path() -> PathBuf {
     xdg_config_home()
         .join("systemd")
@@ -710,12 +760,14 @@ fn user_systemd_unit_path() -> PathBuf {
         .join(SERVICE_NAME)
 }
 
+#[cfg(not(target_os = "windows"))]
 fn autostart_desktop_path() -> PathBuf {
     xdg_config_home()
         .join("autostart")
         .join("aurora-toolbox-reminders.desktop")
 }
 
+#[cfg(not(target_os = "windows"))]
 fn systemd_user_available() -> bool {
     Command::new("systemctl")
         .args(["--user", "show-environment"])
@@ -723,6 +775,7 @@ fn systemd_user_available() -> bool {
         .is_ok_and(|o| o.status.success())
 }
 
+#[cfg(not(target_os = "windows"))]
 fn systemctl_user(args: &[&str]) -> Result<String, String> {
     let output = Command::new("systemctl")
         .arg("--user")
@@ -740,6 +793,13 @@ fn systemctl_user(args: &[&str]) -> Result<String, String> {
     }
 }
 
+fn current_daemon_exec_path() -> Result<String, String> {
+    let exe = std::env::current_exe()
+        .map_err(|e| format!("Failed to locate current executable: {e}"))?;
+    Ok(exe.to_string_lossy().to_string())
+}
+
+#[cfg(not(target_os = "windows"))]
 pub fn query_boot_daemon_status() -> BootDaemonStatus {
     let autostart_exists = autostart_desktop_path().exists();
 
@@ -797,12 +857,7 @@ pub fn query_boot_daemon_status() -> BootDaemonStatus {
     }
 }
 
-fn current_daemon_exec_path() -> Result<String, String> {
-    let exe = std::env::current_exe()
-        .map_err(|e| format!("Failed to locate current executable: {e}"))?;
-    Ok(exe.to_string_lossy().to_string())
-}
-
+#[cfg(not(target_os = "windows"))]
 pub fn enable_boot_daemon() -> Result<BootDaemonStatus, String> {
     if systemd_user_available() {
         let system_unit = Path::new(SYSTEM_SERVICE_PATH);
@@ -849,6 +904,7 @@ X-GNOME-Autostart-enabled=true\n"
     Ok(query_boot_daemon_status())
 }
 
+#[cfg(not(target_os = "windows"))]
 pub fn disable_boot_daemon() -> Result<BootDaemonStatus, String> {
     if systemd_user_available() {
         let _ = systemctl_user(&["disable", "--now", SERVICE_NAME]);
@@ -858,6 +914,80 @@ pub fn disable_boot_daemon() -> Result<BootDaemonStatus, String> {
         fs::remove_file(&desktop_path)
             .map_err(|e| format!("Failed to remove autostart entry: {e}"))?;
     }
+    Ok(query_boot_daemon_status())
+}
+
+#[cfg(target_os = "windows")]
+const WIN_RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+#[cfg(target_os = "windows")]
+const WIN_RUN_VALUE: &str = "AuroraToolboxReminders";
+
+#[cfg(target_os = "windows")]
+fn win_daemon_running() -> bool {
+    let Ok(raw_pid) = fs::read_to_string(pid_file_path()) else {
+        return false;
+    };
+    raw_pid
+        .trim()
+        .parse::<u32>()
+        .is_ok_and(pid_is_running_daemon)
+}
+
+#[cfg(target_os = "windows")]
+pub fn query_boot_daemon_status() -> BootDaemonStatus {
+    let reg_enabled = Command::new("reg")
+        .args(["query", WIN_RUN_KEY, "/v", WIN_RUN_VALUE])
+        .output()
+        .is_ok_and(|o| o.status.success());
+    let active = win_daemon_running();
+    let detail = match (reg_enabled, active) {
+        (true, true) => "Windows Startup active & running".to_string(),
+        (true, false) => "Windows Startup enabled (starts on sign-in)".to_string(),
+        (false, true) => "Reminder daemon running (startup disabled)".to_string(),
+        (false, false) => "Windows Startup disabled".to_string(),
+    };
+    BootDaemonStatus {
+        available: true,
+        enabled: reg_enabled,
+        active,
+        method: "Windows Run key".to_string(),
+        detail,
+    }
+}
+
+#[cfg(target_os = "windows")]
+pub fn enable_boot_daemon() -> Result<BootDaemonStatus, String> {
+    let exec_path = current_daemon_exec_path()?;
+    let cmd_val = format!("\"{exec_path}\" --reminder-daemon");
+    let output = Command::new("reg")
+        .args([
+            "add",
+            WIN_RUN_KEY,
+            "/v",
+            WIN_RUN_VALUE,
+            "/t",
+            "REG_SZ",
+            "/d",
+            &cmd_val,
+            "/f",
+        ])
+        .output()
+        .map_err(|e| format!("Failed to update Windows Startup registry: {e}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("reg add failed: {}", stderr.trim()));
+    }
+    if !win_daemon_running() {
+        let _ = Command::new(&exec_path).arg("--reminder-daemon").spawn();
+    }
+    Ok(query_boot_daemon_status())
+}
+
+#[cfg(target_os = "windows")]
+pub fn disable_boot_daemon() -> Result<BootDaemonStatus, String> {
+    let _ = Command::new("reg")
+        .args(["delete", WIN_RUN_KEY, "/v", WIN_RUN_VALUE, "/f"])
+        .output();
     Ok(query_boot_daemon_status())
 }
 

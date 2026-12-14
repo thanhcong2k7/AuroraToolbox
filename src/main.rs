@@ -1,3 +1,5 @@
+#![cfg_attr(all(not(debug_assertions), target_os = "windows"), windows_subsystem = "windows")]
+
 mod audio;
 mod bg;
 mod tools;
@@ -254,6 +256,7 @@ const APP_CSS: &str = r#"
 
 fn register_app_icon(display: &gdk::Display) {
     let data_home = std::env::var_os("XDG_DATA_HOME")
+        .or_else(|| std::env::var_os("LOCALAPPDATA"))
         .map(PathBuf::from)
         .or_else(|| {
             std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local").join("share"))

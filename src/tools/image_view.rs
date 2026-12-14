@@ -10,18 +10,21 @@ use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4::{
     ApplicationWindow, Box as GtkBox, Button, CheckButton, DrawingArea, DropDown, DropTarget,
-    Editable, EventControllerKey, GestureDrag, Grid, Label, Orientation, Paned, PropagationPhase,
-    Scale, ScrolledWindow, SpinButton, Stack, StackTransitionType, Text, TextView, ToggleButton,
-    WrapMode, pango,
+    Editable, EventControllerKey, FileFilter, GestureDrag, Grid, Label, Orientation, Paned,
+    PropagationPhase, ResponseType, Scale, ScrolledWindow, SpinButton, Stack, StackTransitionType,
+    Text, TextView, ToggleButton, WrapMode, pango,
 };
+#[allow(deprecated)]
+use gtk4::{FileChooserAction, FileChooserNative};
 use image::DynamicImage;
 
 use crate::bg;
 use crate::tools::audio::{open_file_dialog, save_file_dialog};
 use crate::tools::image_ops::{
-    ExportImageFormat, ImageMeta, ResizeFilter, RotateOp, UpscaleMethod, crop_image,
-    download_onnx_model, download_realesrgan, encode_image_bytes, find_realesrgan, inspect_image,
-    is_onnx_model_installed, make_preview_rgba, resize_image, transform_image, upscale_image,
+    BatchConvertInput, ExportImageFormat, ImageMeta, ResizeFilter, RotateOp, UpscaleMethod,
+    convert_images_to_formats, crop_image, download_onnx_model, download_realesrgan,
+    encode_image_bytes, find_realesrgan, inspect_image, is_onnx_model_installed, make_preview_rgba,
+    resize_image, transform_image, upscale_image,
 };
 
 #[derive(Clone, Copy)]
@@ -165,17 +168,20 @@ pub fn build_image_view(window: &ApplicationWindow) -> GtkBox {
     let t_resize = ToggleButton::builder().label("Resize").build();
     let t_upscale = ToggleButton::builder().label("Upscale").build();
     let t_rotate = ToggleButton::builder().label("Rotate").build();
+    let t_convert = ToggleButton::builder().label("Convert").build();
     let t_info = ToggleButton::builder().label("Info").build();
 
     t_resize.set_group(Some(&t_crop));
     t_upscale.set_group(Some(&t_crop));
     t_rotate.set_group(Some(&t_crop));
+    t_convert.set_group(Some(&t_crop));
     t_info.set_group(Some(&t_crop));
 
     tool_tabs.append(&t_crop);
     tool_tabs.append(&t_resize);
     tool_tabs.append(&t_upscale);
     tool_tabs.append(&t_rotate);
+    tool_tabs.append(&t_convert);
     tool_tabs.append(&t_info);
 
     let tool_stack = Stack::builder()
@@ -373,7 +379,8 @@ pub fn build_image_view(window: &ApplicationWindow) -> GtkBox {
     rot_row2.append(&flip_h_btn);
     rot_row2.append(&flip_v_btn);
 
-    let exp_fmt_dd = DropDown::from_strings(&["PNG", "JPEG", "WebP", "BMP", "TIFF"]);
+    let exp_fmt_labels: Vec<&str> = ExportImageFormat::ALL.iter().map(|f| f.label()).collect();
+    let exp_fmt_dd = DropDown::from_strings(&exp_fmt_labels);
     let jpeg_q_lbl = Label::builder()
         .label("JPEG Quality: 90")
         .xalign(0.0)
@@ -399,7 +406,133 @@ pub fn build_image_view(window: &ApplicationWindow) -> GtkBox {
     rotate_page.append(&jpeg_q_scale);
     rotate_page.append(&export_save_btn);
 
-    // --- Page 5: Info / Metadata ---
+    // --- Page 5: Multi-Extension Batch Converter ---
+    let convert_page = GtkBox::builder()
+        .orientation(Orientation::Vertical)
+        .spacing(10)
+        .build();
+
+    let conv_hint = Label::builder()
+        .label("Convert one or many images into multiple formats at once (or convert the currently open image):")
+        .xalign(0.0)
+        .wrap(true)
+        .css_classes(["dim-label"])
+        .build();
+
+    let conv_src_row = GtkBox::builder()
+        .orientation(Orientation::Horizontal)
+        .spacing(6)
+        .build();
+    let conv_add_files_btn = Button::builder()
+        .label("Add Files…")
+        .icon_name("list-add-symbolic")
+        .build();
+    let conv_clear_files_btn = Button::builder()
+        .label("Clear")
+        .build();
+    let conv_src_lbl = Label::builder()
+        .label("Source: Current image (if opened)")
+        .xalign(0.0)
+        .hexpand(true)
+        .ellipsize(pango::EllipsizeMode::End)
+        .css_classes(["dim-label"])
+        .build();
+    conv_src_row.append(&conv_add_files_btn);
+    conv_src_row.append(&conv_clear_files_btn);
+    conv_src_row.append(&conv_src_lbl);
+
+    let conv_presets_row = GtkBox::builder()
+        .orientation(Orientation::Horizontal)
+        .spacing(6)
+        .build();
+    conv_presets_row.append(
+        &Label::builder()
+            .label("Target Extensions")
+            .xalign(0.0)
+            .hexpand(true)
+            .css_classes(["dim-label"])
+            .build(),
+    );
+    let conv_web_btn = Button::builder().label("Web Pack").build();
+    let conv_all_btn = Button::builder().label("All").build();
+    let conv_none_btn = Button::builder().label("None").build();
+    conv_presets_row.append(&conv_web_btn);
+    conv_presets_row.append(&conv_all_btn);
+    conv_presets_row.append(&conv_none_btn);
+
+    let conv_ext_grid = Grid::builder()
+        .column_spacing(8)
+        .row_spacing(4)
+        .column_homogeneous(true)
+        .build();
+    let mut conv_fmt_checks: Vec<(ExportImageFormat, CheckButton)> = Vec::new();
+    for (idx, &fmt) in ExportImageFormat::ALL.iter().enumerate() {
+        let chk = CheckButton::builder()
+            .label(format!("{} (.{})", fmt.label(), fmt.ext()))
+            .active(matches!(fmt, ExportImageFormat::Png | ExportImageFormat::Webp))
+            .build();
+        conv_ext_grid.attach(&chk, (idx % 3) as i32, (idx / 3) as i32, 1, 1);
+        conv_fmt_checks.push((fmt, chk));
+    }
+
+    let conv_q_lbl = Label::builder()
+        .label("JPEG Quality: 90")
+        .xalign(0.0)
+        .css_classes(["dim-label"])
+        .build();
+    let conv_q_scale = Scale::with_range(Orientation::Horizontal, 10.0, 100.0, 1.0);
+    conv_q_scale.set_value(90.0);
+    conv_q_scale.set_draw_value(false);
+
+    let conv_out_row = GtkBox::builder()
+        .orientation(Orientation::Horizontal)
+        .spacing(6)
+        .build();
+    let conv_pick_dir_btn = Button::builder()
+        .label("Output Folder…")
+        .icon_name("folder-open-symbolic")
+        .build();
+    let conv_reset_dir_btn = Button::builder().label("Reset").build();
+    let conv_out_lbl = Label::builder()
+        .label("Same as source folder")
+        .xalign(0.0)
+        .hexpand(true)
+        .ellipsize(pango::EllipsizeMode::Middle)
+        .css_classes(["dim-label"])
+        .build();
+    conv_out_row.append(&conv_pick_dir_btn);
+    conv_out_row.append(&conv_reset_dir_btn);
+    conv_out_row.append(&conv_out_lbl);
+
+    let conv_overwrite_chk = CheckButton::builder()
+        .label("Overwrite existing files")
+        .active(false)
+        .build();
+
+    let conv_run_btn = Button::builder()
+        .label("Convert Now")
+        .css_classes(["suggested-action"])
+        .build();
+
+    let conv_result_lbl = Label::builder()
+        .label("Select target extensions above and click Convert Now.")
+        .xalign(0.0)
+        .wrap(true)
+        .css_classes(["dim-label"])
+        .build();
+
+    convert_page.append(&conv_hint);
+    convert_page.append(&conv_src_row);
+    convert_page.append(&conv_presets_row);
+    convert_page.append(&conv_ext_grid);
+    convert_page.append(&conv_q_lbl);
+    convert_page.append(&conv_q_scale);
+    convert_page.append(&conv_out_row);
+    convert_page.append(&conv_overwrite_chk);
+    convert_page.append(&conv_run_btn);
+    convert_page.append(&conv_result_lbl);
+
+    // --- Page 6: Info / Metadata ---
     let info_page = GtkBox::builder()
         .orientation(Orientation::Vertical)
         .spacing(8)
@@ -432,6 +565,7 @@ pub fn build_image_view(window: &ApplicationWindow) -> GtkBox {
     tool_stack.add_named(&resize_page, Some("resize"));
     tool_stack.add_named(&upscale_page, Some("upscale"));
     tool_stack.add_named(&rotate_page, Some("rotate"));
+    tool_stack.add_named(&convert_page, Some("convert"));
     tool_stack.add_named(&info_page, Some("info"));
 
     right_panel.append(&tool_tabs);
@@ -498,6 +632,7 @@ pub fn build_image_view(window: &ApplicationWindow) -> GtkBox {
         (&t_resize, "resize"),
         (&t_upscale, "upscale"),
         (&t_rotate, "rotate"),
+        (&t_convert, "convert"),
         (&t_info, "info"),
     ] {
         let st = tool_stack.clone();
@@ -1295,6 +1430,7 @@ pub fn build_image_view(window: &ApplicationWindow) -> GtkBox {
     // Save / Export Image (both Save As... in toolbar and Save Exported Image... in Rotate/Export tab)
     let trigger_save = {
         let window = window.clone();
+        let current_image = current_image.clone();
         let original_meta = original_meta.clone();
         let exp_fmt_dd = exp_fmt_dd;
         let jpeg_q_scale = jpeg_q_scale;
@@ -1304,13 +1440,7 @@ pub fn build_image_view(window: &ApplicationWindow) -> GtkBox {
             let Some(img) = current_image.borrow().clone() else {
                 return;
             };
-            let fmt = match exp_fmt_dd.selected() {
-                1 => ExportImageFormat::Jpeg,
-                2 => ExportImageFormat::Webp,
-                3 => ExportImageFormat::Bmp,
-                4 => ExportImageFormat::Tiff,
-                _ => ExportImageFormat::Png,
-            };
+            let fmt = ExportImageFormat::from_index(exp_fmt_dd.selected());
             let quality = jpeg_q_scale.value().round() as u8;
             let stem = original_meta
                 .borrow()
@@ -1407,8 +1537,11 @@ pub fn build_image_view(window: &ApplicationWindow) -> GtkBox {
 
     // Paste Image from Clipboard (background)
     let paste_clipboard_image = {
+        let original_image = original_image.clone();
+        let original_meta = original_meta.clone();
+        let op_gen = op_gen.clone();
         let apply_ui = apply_image_to_ui;
-        let st = status_lbl;
+        let st = status_lbl.clone();
 
         move || {
             let Some(display) = gdk::Display::default() else {
@@ -1470,6 +1603,267 @@ pub fn build_image_view(window: &ApplicationWindow) -> GtkBox {
         }
     };
 
+    // Multi-extension Batch Converter handlers
+    let batch_files: Rc<RefCell<Vec<PathBuf>>> = Rc::new(RefCell::new(Vec::new()));
+    let batch_output_dir: Rc<RefCell<Option<PathBuf>>> = Rc::new(RefCell::new(None));
+
+    {
+        let lbl = conv_q_lbl;
+        conv_q_scale.connect_value_changed(move |s| {
+            lbl.set_label(&format!("JPEG Quality: {:.0}", s.value()));
+        });
+    }
+
+    {
+        let window = window.clone();
+        let batch_files = batch_files.clone();
+        let conv_src_lbl = conv_src_lbl.clone();
+        conv_add_files_btn.connect_clicked(move |_| {
+            #[allow(deprecated)]
+            let dialog = FileChooserNative::builder()
+                .title("Select Images to Convert")
+                .action(FileChooserAction::Open)
+                .select_multiple(true)
+                .transient_for(&window)
+                .modal(true)
+                .build();
+
+            let filter = FileFilter::new();
+            filter.set_name(Some("Image Files"));
+            for pat in [
+                "*.png", "*.jpg", "*.jpeg", "*.webp", "*.bmp", "*.gif", "*.tif", "*.tiff", "*.ico",
+                "*.tga", "*.ppm", "*.pgm", "*.pbm",
+            ] {
+                filter.add_pattern(pat);
+            }
+            dialog.add_filter(&filter);
+
+            let all_filter = FileFilter::new();
+            all_filter.set_name(Some("All Files"));
+            all_filter.add_pattern("*");
+            dialog.add_filter(&all_filter);
+
+            #[allow(deprecated)]
+            let holder: Rc<RefCell<Option<FileChooserNative>>> =
+                Rc::new(RefCell::new(Some(dialog.clone())));
+            let holder_clone = holder.clone();
+            let files_ref = batch_files.clone();
+            let src_lbl = conv_src_lbl.clone();
+
+            dialog.connect_response(move |dlg, resp| {
+                if resp == ResponseType::Accept {
+                    let list = dlg.files();
+                    let mut guard = files_ref.borrow_mut();
+                    for i in 0..list.n_items() {
+                        if let Some(path) = list
+                            .item(i)
+                            .and_then(|obj| obj.downcast::<gio::File>().ok())
+                            .and_then(|f| f.path())
+                            && !guard.contains(&path)
+                        {
+                            guard.push(path);
+                        }
+                    }
+                    let count = guard.len();
+                    if count == 0 {
+                        src_lbl.set_label("Source: Current image (if opened)");
+                    } else {
+                        src_lbl.set_label(&format!("Source: {count} file(s) queued"));
+                    }
+                }
+                let _ = holder_clone.borrow_mut().take();
+            });
+
+            dialog.show();
+        });
+    }
+
+    {
+        let batch_files = batch_files.clone();
+        let conv_src_lbl = conv_src_lbl;
+        conv_clear_files_btn.connect_clicked(move |_| {
+            batch_files.borrow_mut().clear();
+            conv_src_lbl.set_label("Source: Current image (if opened)");
+        });
+    }
+
+    {
+        let checks = conv_fmt_checks.clone();
+        conv_web_btn.connect_clicked(move |_| {
+            for (fmt, chk) in &checks {
+                chk.set_active(matches!(
+                    fmt,
+                    ExportImageFormat::Png | ExportImageFormat::Jpeg | ExportImageFormat::Webp
+                ));
+            }
+        });
+    }
+    {
+        let checks = conv_fmt_checks.clone();
+        conv_all_btn.connect_clicked(move |_| {
+            for (_, chk) in &checks {
+                chk.set_active(true);
+            }
+        });
+    }
+    {
+        let checks = conv_fmt_checks.clone();
+        conv_none_btn.connect_clicked(move |_| {
+            for (_, chk) in &checks {
+                chk.set_active(false);
+            }
+        });
+    }
+
+    {
+        let window = window.clone();
+        let batch_output_dir = batch_output_dir.clone();
+        let conv_out_lbl = conv_out_lbl.clone();
+        conv_pick_dir_btn.connect_clicked(move |_| {
+            #[allow(deprecated)]
+            let dialog = FileChooserNative::builder()
+                .title("Select Output Folder")
+                .action(FileChooserAction::SelectFolder)
+                .transient_for(&window)
+                .modal(true)
+                .build();
+
+            #[allow(deprecated)]
+            let holder: Rc<RefCell<Option<FileChooserNative>>> =
+                Rc::new(RefCell::new(Some(dialog.clone())));
+            let holder_clone = holder.clone();
+            let dir_ref = batch_output_dir.clone();
+            let out_lbl = conv_out_lbl.clone();
+
+            dialog.connect_response(move |dlg, resp| {
+                if resp == ResponseType::Accept
+                    && let Some(path) = dlg.file().and_then(|f| f.path())
+                {
+                    out_lbl.set_label(&path.display().to_string());
+                    *dir_ref.borrow_mut() = Some(path);
+                }
+                let _ = holder_clone.borrow_mut().take();
+            });
+
+            dialog.show();
+        });
+    }
+
+    {
+        let batch_output_dir = batch_output_dir.clone();
+        let conv_out_lbl = conv_out_lbl;
+        conv_reset_dir_btn.connect_clicked(move |_| {
+            *batch_output_dir.borrow_mut() = None;
+            conv_out_lbl.set_label("Same as source folder");
+        });
+    }
+
+    {
+        let batch_files = batch_files;
+        let batch_output_dir = batch_output_dir;
+        let checks = conv_fmt_checks;
+        let current_image = current_image;
+        let original_meta = original_meta;
+        let conv_q_scale = conv_q_scale;
+        let conv_overwrite_chk = conv_overwrite_chk;
+        let conv_run_btn = conv_run_btn.clone();
+        let conv_result_lbl = conv_result_lbl;
+        let st = status_lbl.clone();
+
+        conv_run_btn.connect_clicked(move |btn| {
+            let formats: Vec<ExportImageFormat> = checks
+                .iter()
+                .filter(|(_, chk)| chk.is_active())
+                .map(|(fmt, _)| *fmt)
+                .collect();
+            if formats.is_empty() {
+                conv_result_lbl.set_label("Select at least one target extension.");
+                st.set_label("Select at least one target extension");
+                return;
+            }
+
+            let queued_paths = batch_files.borrow().clone();
+            let inputs: Vec<BatchConvertInput> = if !queued_paths.is_empty() {
+                queued_paths
+                    .into_iter()
+                    .map(BatchConvertInput::FilePath)
+                    .collect()
+            } else if let Some(img) = current_image.borrow().clone() {
+                let stem = original_meta
+                    .borrow()
+                    .as_ref()
+                    .and_then(|m| {
+                        std::path::Path::new(&m.file_name)
+                            .file_stem()
+                            .and_then(|s| s.to_str())
+                            .map(|s| s.to_string())
+                    })
+                    .unwrap_or_else(|| "image".to_string());
+                vec![BatchConvertInput::InMemory { stem, image: img }]
+            } else {
+                conv_result_lbl
+                    .set_label("Add image files above or open an image in Image Studio first.");
+                st.set_label("No source image selected for conversion");
+                return;
+            };
+
+            let out_dir = batch_output_dir.borrow().clone();
+            let quality = conv_q_scale.value().round() as u8;
+            let overwrite = conv_overwrite_chk.is_active();
+            let total_targets = inputs.len() * formats.len();
+
+            btn.set_sensitive(false);
+            conv_result_lbl.set_label(&format!("Converting {total_targets} output file(s)..."));
+            st.set_label(&format!("Converting {total_targets} image output(s)..."));
+
+            let btn_done = btn.clone();
+            let res_lbl = conv_result_lbl.clone();
+            let st_done = st.clone();
+            bg::run_task(
+                move || {
+                    convert_images_to_formats(
+                        &inputs,
+                        &formats,
+                        out_dir.as_deref(),
+                        quality,
+                        overwrite,
+                    )
+                },
+                move |res| {
+                    btn_done.set_sensitive(true);
+                    match res {
+                        Ok(report) => {
+                            let written = report.written_files.len();
+                            let err_count = report.errors.len();
+                            let msg = if err_count == 0 {
+                                if let Some(first) = report.written_files.first() {
+                                    format!(
+                                        "Done: wrote {written} file(s) from {} source(s). First: {}",
+                                        report.total_inputs,
+                                        first.display()
+                                    )
+                                } else {
+                                    format!("Done: wrote {written} file(s).")
+                                }
+                            } else {
+                                format!(
+                                    "Wrote {written} file(s) with {err_count} error(s): {}",
+                                    report.errors.first().cloned().unwrap_or_default()
+                                )
+                            };
+                            res_lbl.set_label(&msg);
+                            st_done.set_label(&msg);
+                        }
+                        Err(err) => {
+                            res_lbl.set_label(&err);
+                            st_done.set_label(&err);
+                        }
+                    }
+                },
+            );
+        });
+    }
+
     // Open & Paste buttons
     {
         let window = window.clone();
@@ -1480,7 +1874,10 @@ pub fn build_image_view(window: &ApplicationWindow) -> GtkBox {
                 &window,
                 "Open Image",
                 "Image Files",
-                &["*.png", "*.jpg", "*.jpeg", "*.webp", "*.bmp", "*.gif", "*.tif", "*.tiff"],
+                &[
+                    "*.png", "*.jpg", "*.jpeg", "*.webp", "*.bmp", "*.gif", "*.tif", "*.tiff",
+                    "*.ico", "*.tga", "*.ppm", "*.pgm", "*.pbm",
+                ],
                 lp_c,
             );
         });

@@ -299,6 +299,7 @@ pub fn upscale_smart_detail(img: &DynamicImage, target_w: u32, target_h: u32) ->
 
 fn data_dir() -> PathBuf {
     std::env::var_os("XDG_DATA_HOME")
+        .or_else(|| std::env::var_os("LOCALAPPDATA"))
         .map(PathBuf::from)
         .or_else(|| {
             std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local").join("share"))
@@ -698,9 +699,39 @@ pub enum ExportImageFormat {
     Webp,
     Bmp,
     Tiff,
+    Gif,
+    Ico,
+    Tga,
+    Ppm,
 }
 
 impl ExportImageFormat {
+    pub const ALL: [Self; 9] = [
+        Self::Png,
+        Self::Jpeg,
+        Self::Webp,
+        Self::Bmp,
+        Self::Tiff,
+        Self::Gif,
+        Self::Ico,
+        Self::Tga,
+        Self::Ppm,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Png => "PNG",
+            Self::Jpeg => "JPEG",
+            Self::Webp => "WebP",
+            Self::Bmp => "BMP",
+            Self::Tiff => "TIFF",
+            Self::Gif => "GIF",
+            Self::Ico => "ICO",
+            Self::Tga => "TGA",
+            Self::Ppm => "PPM",
+        }
+    }
+
     pub fn ext(self) -> &'static str {
         match self {
             Self::Png => "png",
@@ -708,7 +739,15 @@ impl ExportImageFormat {
             Self::Webp => "webp",
             Self::Bmp => "bmp",
             Self::Tiff => "tiff",
+            Self::Gif => "gif",
+            Self::Ico => "ico",
+            Self::Tga => "tga",
+            Self::Ppm => "ppm",
         }
+    }
+
+    pub fn from_index(idx: u32) -> Self {
+        Self::ALL.get(idx as usize).copied().unwrap_or(Self::Png)
     }
 }
 
@@ -742,8 +781,195 @@ pub fn encode_image_bytes(
             img.write_to(&mut Cursor::new(&mut out), ImageFormat::Tiff)
                 .map_err(|e| format!("TIFF encode failed: {e}"))?;
         }
+        ExportImageFormat::Gif => {
+            img.write_to(&mut Cursor::new(&mut out), ImageFormat::Gif)
+                .map_err(|e| format!("GIF encode failed: {e}"))?;
+        }
+        ExportImageFormat::Ico => {
+            let resized;
+            let icon_img = if img.width() > 256 || img.height() > 256 {
+                resized = img.resize(256, 256, FilterType::Lanczos3);
+                &resized
+            } else {
+                img
+            };
+            icon_img
+                .write_to(&mut Cursor::new(&mut out), ImageFormat::Ico)
+                .map_err(|e| format!("ICO encode failed: {e}"))?;
+        }
+        ExportImageFormat::Tga => {
+            img.write_to(&mut Cursor::new(&mut out), ImageFormat::Tga)
+                .map_err(|e| format!("TGA encode failed: {e}"))?;
+        }
+        ExportImageFormat::Ppm => {
+            let rgb = DynamicImage::ImageRgb8(img.to_rgb8());
+            rgb.write_to(&mut Cursor::new(&mut out), ImageFormat::Pnm)
+                .map_err(|e| format!("PPM encode failed: {e}"))?;
+        }
     }
     Ok(out)
+}
+
+#[derive(Clone, Debug)]
+pub enum BatchConvertInput {
+    FilePath(PathBuf),
+    InMemory {
+        stem: String,
+        image: std::sync::Arc<DynamicImage>,
+    },
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct BatchConvertReport {
+    pub total_inputs: usize,
+    pub written_files: Vec<PathBuf>,
+    pub errors: Vec<String>,
+}
+
+fn resolve_output_path(
+    target_dir: &Path,
+    stem: &str,
+    ext: &str,
+    source_path: Option<&Path>,
+    overwrite: bool,
+) -> PathBuf {
+    let primary = target_dir.join(format!("{stem}.{ext}"));
+    if overwrite {
+        return primary;
+    }
+    let collides_source = source_path.is_some_and(|src| src == primary);
+    if !collides_source && !primary.exists() {
+        return primary;
+    }
+
+    let converted = target_dir.join(format!("{stem}_converted.{ext}"));
+    if !converted.exists() && source_path.is_none_or(|src| src != converted) {
+        return converted;
+    }
+
+    let mut idx = 1u32;
+    loop {
+        let candidate = target_dir.join(format!("{stem}_converted_{idx}.{ext}"));
+        if !candidate.exists() && source_path.is_none_or(|src| src != candidate) {
+            return candidate;
+        }
+        idx = idx.saturating_add(1);
+    }
+}
+
+pub fn convert_images_to_formats(
+    inputs: &[BatchConvertInput],
+    formats: &[ExportImageFormat],
+    output_dir: Option<&Path>,
+    jpeg_quality: u8,
+    overwrite: bool,
+) -> Result<BatchConvertReport, String> {
+    if inputs.is_empty() {
+        return Err("Select at least one source image or open an image first".to_string());
+    }
+    if formats.is_empty() {
+        return Err("Select at least one target image extension".to_string());
+    }
+
+    if let Some(dir) = output_dir {
+        std::fs::create_dir_all(dir)
+            .map_err(|e| format!("Failed to create output directory '{}': {e}", dir.display()))?;
+    }
+
+    let mut report = BatchConvertReport {
+        total_inputs: inputs.len(),
+        ..Default::default()
+    };
+
+    for input in inputs {
+        let (stem, img, source_path, default_dir): (
+            String,
+            std::sync::Arc<DynamicImage>,
+            Option<&Path>,
+            PathBuf,
+        ) = match input {
+            BatchConvertInput::FilePath(path) => {
+                let stem = path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("image")
+                    .to_string();
+                let bytes = match std::fs::read(path) {
+                    Ok(b) => b,
+                    Err(err) => {
+                        report
+                            .errors
+                            .push(format!("{}: read failed ({err})", path.display()));
+                        continue;
+                    }
+                };
+                let decoded = match image::load_from_memory(&bytes) {
+                    Ok(d) => d,
+                    Err(err) => {
+                        report
+                            .errors
+                            .push(format!("{}: decode failed ({err})", path.display()));
+                        continue;
+                    }
+                };
+                let dir = path
+                    .parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| PathBuf::from("."));
+                (stem, std::sync::Arc::new(decoded), Some(path.as_path()), dir)
+            }
+            BatchConvertInput::InMemory { stem, image } => {
+                let clean_stem = if stem.trim().is_empty() {
+                    "image".to_string()
+                } else {
+                    stem.trim().to_string()
+                };
+                (clean_stem, image.clone(), None, PathBuf::from("converted"))
+            }
+        };
+
+        let target_dir = match output_dir {
+            Some(dir) => dir.to_path_buf(),
+            None => {
+                if source_path.is_none() {
+                    std::fs::create_dir_all(&default_dir).map_err(|e| {
+                        format!(
+                            "Failed to create output directory '{}': {e}",
+                            default_dir.display()
+                        )
+                    })?;
+                }
+                default_dir
+            }
+        };
+
+        for &fmt in formats {
+            match encode_image_bytes(&img, fmt, jpeg_quality) {
+                Ok(bytes) => {
+                    let out_path =
+                        resolve_output_path(&target_dir, &stem, fmt.ext(), source_path, overwrite);
+                    if let Err(err) = std::fs::write(&out_path, bytes) {
+                        report.errors.push(format!(
+                            "{} -> {}: write failed ({err})",
+                            stem,
+                            out_path.display()
+                        ));
+                    } else {
+                        report.written_files.push(out_path);
+                    }
+                }
+                Err(err) => {
+                    report
+                        .errors
+                        .push(format!("{stem} -> {}: {err}", fmt.label()));
+                }
+            }
+        }
+    }
+
+    Ok(report)
 }
 
 /// Converts `img` into premultiplied BGRA bytes suitable for `cairo::Format::ARgb32`.
@@ -856,13 +1082,66 @@ mod tests {
         assert_eq!(meta.format, "PNG");
         assert!(meta.has_alpha);
 
-        for fmt in [
-            ExportImageFormat::Jpeg,
-            ExportImageFormat::Webp,
-            ExportImageFormat::Bmp,
-        ] {
+        for fmt in ExportImageFormat::ALL {
             let bytes = encode_image_bytes(&img, fmt, 85).unwrap();
-            assert!(!bytes.is_empty());
+            assert!(!bytes.is_empty(), "failed encoding {:?}", fmt);
         }
+    }
+
+    #[test]
+    fn ico_downscales_large_images_and_batch_converts_multiple_extensions() {
+        let big = sample_rgba(512, 256);
+        let ico_bytes = encode_image_bytes(&big, ExportImageFormat::Ico, 90).unwrap();
+        let decoded_ico = image::load_from_memory(&ico_bytes).unwrap();
+        assert!(decoded_ico.width() <= 256 && decoded_ico.height() <= 256);
+
+        let tmp = std::env::temp_dir().join(format!("aurora_img_batch_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let src_path = tmp.join("sample.png");
+        let png_bytes = encode_image_bytes(&sample_rgba(64, 48), ExportImageFormat::Png, 90).unwrap();
+        std::fs::write(&src_path, png_bytes).unwrap();
+
+        let out_dir = tmp.join("out");
+        let report = convert_images_to_formats(
+            &[BatchConvertInput::FilePath(src_path.clone())],
+            &[
+                ExportImageFormat::Png,
+                ExportImageFormat::Webp,
+                ExportImageFormat::Gif,
+                ExportImageFormat::Ico,
+                ExportImageFormat::Tga,
+                ExportImageFormat::Ppm,
+            ],
+            Some(&out_dir),
+            88,
+            false,
+        )
+        .unwrap();
+
+        assert_eq!(report.total_inputs, 1);
+        assert!(report.errors.is_empty(), "errors: {:?}", report.errors);
+        assert_eq!(report.written_files.len(), 6);
+        for written in &report.written_files {
+            assert!(written.exists(), "missing {}", written.display());
+        }
+
+        // Running again into same dir with overwrite=false avoids overwriting existing files
+        let report2 = convert_images_to_formats(
+            &[BatchConvertInput::FilePath(src_path)],
+            &[ExportImageFormat::Webp],
+            Some(&out_dir),
+            88,
+            false,
+        )
+        .unwrap();
+        assert_eq!(report2.written_files.len(), 1);
+        assert!(report2.written_files[0]
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .contains("_converted"));
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

@@ -102,13 +102,137 @@ jobs:
             ${{ steps.package.outputs.deb }}
             ${{ steps.package.outputs.deb_checksum }}
 
+  build-windows:
+    name: Build & Package (Windows x86_64)
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          AUTH_HEADER="AUTHORIZATION: basic $(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 | tr -d '\r\n')"
+          git init --object-format=sha256 .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git -c "http.https://github.com/.extraheader=${AUTH_HEADER}" \
+            fetch --no-tags --depth=1 origin "${GITHUB_SHA}" || \
+          git -c "http.https://github.com/.extraheader=${AUTH_HEADER}" \
+            fetch --no-tags --depth=1 origin "${GITHUB_REF}"
+          git checkout --detach FETCH_HEAD
+
+      - name: Set up MSYS2 (GTK4 & MinGW-w64 toolchain)
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: >-
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-pkgconf
+            mingw-w64-x86_64-gtk4
+            mingw-w64-x86_64-librsvg
+
+      - name: Setup Rust toolchain (GNU)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable-x86_64-pc-windows-gnu
+          components: clippy
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run unit tests (Windows)
+        shell: msys2 {0}
+        run: |
+          CARGO_BIN="$(cygpath -u "${CARGO_HOME:-$USERPROFILE/.cargo}")/bin"
+          export PATH="${CARGO_BIN}:$PATH"
+          cargo test --locked
+
+      - name: Run Clippy (Windows)
+        shell: msys2 {0}
+        run: |
+          CARGO_BIN="$(cygpath -u "${CARGO_HOME:-$USERPROFILE/.cargo}")/bin"
+          export PATH="${CARGO_BIN}:$PATH"
+          cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Build & bundle Windows release archive
+        id: package
+        shell: msys2 {0}
+        run: |
+          CARGO_BIN="$(cygpath -u "${CARGO_HOME:-$USERPROFILE/.cargo}")/bin"
+          export PATH="${CARGO_BIN}:$PATH"
+          cargo build --locked --release
+          strip target/release/aurora-toolbox.exe
+
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            VERSION="${GITHUB_REF_NAME}"
+          else
+            VERSION="dev-${GITHUB_SHA:0:7}"
+          fi
+          ARCHIVE_BASE="aurora-toolbox-${VERSION}-windows-x86_64"
+          STAGE_DIR="dist/${ARCHIVE_BASE}"
+          mkdir -p "${STAGE_DIR}/assets" "${STAGE_DIR}/share/glib-2.0" "${STAGE_DIR}/share/icons" "${STAGE_DIR}/lib"
+
+          cp target/release/aurora-toolbox.exe "${STAGE_DIR}/"
+          cp assets/logo.png "${STAGE_DIR}/assets/"
+          cp README.md "${STAGE_DIR}/"
+
+          # Bundle MinGW64 GTK4, gdk-pixbuf loader, and runtime DLL dependencies
+          {
+            ldd target/release/aurora-toolbox.exe
+            ldd /mingw64/lib/gdk-pixbuf-2.0/*/loaders/*.dll 2>/dev/null || true
+          } | awk '/=> \/mingw64\/bin\// { print $3 }' \
+            | sort -u \
+            | xargs -r -I{} cp -u "{}" "${STAGE_DIR}/"
+
+          for helper in /mingw64/bin/gdbus.exe /mingw64/bin/gspawn-win64-helper*.exe; do
+            if [ -f "$helper" ]; then
+              cp -u "$helper" "${STAGE_DIR}/"
+            fi
+          done
+
+          if [ -d /mingw64/share/glib-2.0/schemas ]; then
+            cp -r /mingw64/share/glib-2.0/schemas "${STAGE_DIR}/share/glib-2.0/"
+          fi
+          if [ -d /mingw64/lib/gdk-pixbuf-2.0 ]; then
+            cp -r /mingw64/lib/gdk-pixbuf-2.0 "${STAGE_DIR}/lib/"
+          fi
+          for theme in Adwaita hicolor; do
+            if [ -d "/mingw64/share/icons/${theme}" ]; then
+              cp -r "/mingw64/share/icons/${theme}" "${STAGE_DIR}/share/icons/"
+            fi
+          done
+
+          powershell.exe -NoProfile -Command \
+            "Compress-Archive -Path 'dist/${ARCHIVE_BASE}' -DestinationPath 'dist/${ARCHIVE_BASE}.zip' -Force"
+          (cd dist && sha256sum "${ARCHIVE_BASE}.zip" > "${ARCHIVE_BASE}.zip.sha256")
+
+          echo "archive=dist/${ARCHIVE_BASE}.zip" >> "$GITHUB_OUTPUT"
+          echo "checksum=dist/${ARCHIVE_BASE}.zip.sha256" >> "$GITHUB_OUTPUT"
+
+      - name: Upload Windows workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: aurora-toolbox-windows-x86_64
+          path: |
+            ${{ steps.package.outputs.archive }}
+            ${{ steps.package.outputs.checksum }}
+
+  release:
+    name: Publish GitHub Release
+    needs: [build-linux, build-windows]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+          path: release-files
+
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
-          files: |
-            ${{ steps.package.outputs.archive }}
-            ${{ steps.package.outputs.checksum }}
-            ${{ steps.package.outputs.deb }}
-            ${{ steps.package.outputs.deb_checksum }}
+          files: release-files/*

@@ -12,14 +12,134 @@ use gtk4::{
     Label, Orientation, Paned, PropagationPhase, ResponseType, ScrolledWindow, TextBuffer,
     TextView, ToggleButton, WrapMode, pango,
 };
+use crate::tools::markdown;
+#[cfg(target_os = "linux")]
 use webkit6::prelude::*;
+#[cfg(target_os = "linux")]
 use webkit6::{NavigationPolicyDecision, NavigationType, PolicyDecisionType, WebView};
 
 #[allow(deprecated)]
 use gtk4::{FileChooserAction, FileChooserNative};
 
 use crate::bg;
-use crate::tools::markdown;
+
+#[derive(Clone)]
+struct PreviewPane {
+    #[cfg(target_os = "linux")]
+    web_view: WebView,
+    #[cfg(not(target_os = "linux"))]
+    scroller: ScrolledWindow,
+    #[cfg(not(target_os = "linux"))]
+    text_view: TextView,
+}
+
+impl PreviewPane {
+    fn new() -> Self {
+        #[cfg(target_os = "linux")]
+        {
+            let web_view = WebView::new();
+            web_view.set_hexpand(true);
+            web_view.set_vexpand(true);
+            if let Some(settings) = WebViewExt::settings(&web_view) {
+                settings.set_enable_javascript(false);
+            }
+
+            web_view.connect_decide_policy(|_, decision, decision_type| {
+                if decision_type == PolicyDecisionType::NavigationAction
+                    && let Some(nav) = decision.downcast_ref::<NavigationPolicyDecision>()
+                    && let Some(mut action) = nav.navigation_action()
+                {
+                    let uri = action.request().and_then(|r| r.uri());
+                    if action.navigation_type() == NavigationType::LinkClicked {
+                        if let Some(uri) = uri {
+                            let uri_str = uri.as_str();
+                            if uri_str.starts_with("http://") || uri_str.starts_with("https://") {
+                                decision.ignore();
+                                let _ = gio::AppInfo::launch_default_for_uri(
+                                    uri_str,
+                                    gio::AppLaunchContext::NONE,
+                                );
+                                return true;
+                            }
+                        }
+                        decision.ignore();
+                        return true;
+                    }
+                }
+                false
+            });
+
+            Self { web_view }
+        }
+
+        #[cfg(not(target_os = "linux"))]
+        {
+            let text_view = TextView::builder()
+                .wrap_mode(WrapMode::WordChar)
+                .editable(false)
+                .cursor_visible(false)
+                .top_margin(16)
+                .bottom_margin(24)
+                .left_margin(20)
+                .right_margin(20)
+                .build();
+            let scroller = ScrolledWindow::builder()
+                .hexpand(true)
+                .vexpand(true)
+                .child(&text_view)
+                .build();
+            Self {
+                scroller,
+                text_view,
+            }
+        }
+    }
+
+    fn widget(&self) -> gtk4::Widget {
+        #[cfg(target_os = "linux")]
+        {
+            self.web_view.clone().upcast()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            self.scroller.clone().upcast()
+        }
+    }
+
+    fn set_visible(&self, visible: bool) {
+        self.widget().set_visible(visible);
+    }
+
+    fn load_welcome(&self) {
+        #[cfg(target_os = "linux")]
+        {
+            self.web_view
+                .load_html(&markdown::render_welcome_html(), None);
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            self.text_view.buffer().set_text(
+                "# Markdown Viewer\n\n\
+                 • Drag & drop a .md file or text snippet anywhere onto this pane.\n\
+                 • Paste raw Markdown with Ctrl+V or the Paste button in the toolbar.\n\
+                 • Open a file from disk using the Open… button.\n\
+                 • Switch to Split or Raw view to type or edit Markdown live.",
+            );
+        }
+    }
+
+    fn load_rendered(&self, rendered: &str, base_uri: Option<&str>) {
+        #[cfg(target_os = "linux")]
+        {
+            self.web_view.load_html(rendered, base_uri);
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = base_uri;
+            self.text_view.buffer().set_text(rendered);
+        }
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ViewMode {
@@ -31,7 +151,7 @@ enum ViewMode {
 #[derive(Clone)]
 struct ViewerCtx {
     buffer: TextBuffer,
-    web_view: WebView,
+    preview: PreviewPane,
     base_uri: Rc<RefCell<Option<String>>>,
     source_label: Label,
     stats_label: Label,
@@ -52,8 +172,7 @@ impl ViewerCtx {
 
         if text_owned.is_empty() {
             self.stats_label.set_label("0 lines · 0 words");
-            self.web_view
-                .load_html(&markdown::render_welcome_html(), None);
+            self.preview.load_welcome();
             self.status_label.set_label(&self.last_status.borrow());
             return;
         }
@@ -62,20 +181,23 @@ impl ViewerCtx {
         let ctx = self.clone();
         bg::run_task(
             move || {
-                let html = markdown::render_markdown_to_html(&text_owned);
+                #[cfg(target_os = "linux")]
+                let rendered = markdown::render_markdown_to_html(&text_owned);
+                #[cfg(not(target_os = "linux"))]
+                let rendered = markdown::render_markdown_to_plain_preview(&text_owned);
                 let stats = markdown::document_stats(&text_owned);
-                Ok((html, stats))
+                Ok((rendered, stats))
             },
             move |res| {
                 if ctx.render_gen.get() != next_gen {
                     return;
                 }
                 match res {
-                    Ok((html, (lines, words))) => {
+                    Ok((rendered, (lines, words))) => {
                         ctx.stats_label
                             .set_label(&format!("{lines} lines · {words} words"));
                         let base = ctx.base_uri.borrow();
-                        ctx.web_view.load_html(&html, base.as_deref());
+                        ctx.preview.load_rendered(&rendered, base.as_deref());
                         ctx.status_label.set_label(&ctx.last_status.borrow());
                     }
                     Err(err) => {
@@ -267,42 +389,13 @@ pub fn build_markdown_viewer(window: &ApplicationWindow) -> GtkBox {
         .child(&text_view)
         .build();
 
-    let web_view = WebView::new();
-    web_view.set_hexpand(true);
-    web_view.set_vexpand(true);
-    if let Some(settings) = WebViewExt::settings(&web_view) {
-        settings.set_enable_javascript(false);
-    }
-
-    web_view.connect_decide_policy(|_, decision, decision_type| {
-        if decision_type == PolicyDecisionType::NavigationAction
-            && let Some(nav) = decision.downcast_ref::<NavigationPolicyDecision>()
-            && let Some(mut action) = nav.navigation_action()
-        {
-            let uri = action.request().and_then(|r| r.uri());
-            if action.navigation_type() == NavigationType::LinkClicked {
-                if let Some(uri) = uri {
-                    let uri_str = uri.as_str();
-                    if uri_str.starts_with("http://") || uri_str.starts_with("https://") {
-                        decision.ignore();
-                        let _ = gio::AppInfo::launch_default_for_uri(
-                            uri_str,
-                            gio::AppLaunchContext::NONE,
-                        );
-                        return true;
-                    }
-                }
-                decision.ignore();
-                return true;
-            }
-        }
-        false
-    });
+    let preview = PreviewPane::new();
+    let preview_widget = preview.widget();
 
     let content_paned = Paned::builder()
         .orientation(Orientation::Horizontal)
         .start_child(&raw_scroller)
-        .end_child(&web_view)
+        .end_child(&preview_widget)
         .hexpand(true)
         .vexpand(true)
         .resize_start_child(true)
@@ -342,7 +435,7 @@ pub fn build_markdown_viewer(window: &ApplicationWindow) -> GtkBox {
 
     let ctx = ViewerCtx {
         buffer: buffer.clone(),
-        web_view: web_view.clone(),
+        preview: preview.clone(),
         base_uri: Rc::new(RefCell::new(None)),
         source_label,
         stats_label,
@@ -368,16 +461,16 @@ pub fn build_markdown_viewer(window: &ApplicationWindow) -> GtkBox {
     // View mode switching
     let apply_mode = {
         let raw_scroller = raw_scroller.clone();
-        let web_view = web_view.clone();
+        let preview = preview;
         let content_paned = content_paned.clone();
         move |mode: ViewMode| match mode {
             ViewMode::Preview => {
                 raw_scroller.set_visible(false);
-                web_view.set_visible(true);
+                preview.set_visible(true);
             }
             ViewMode::Split => {
                 raw_scroller.set_visible(true);
-                web_view.set_visible(true);
+                preview.set_visible(true);
                 let width = content_paned.width();
                 if width > 0 {
                     content_paned.set_position(width / 2);
@@ -387,7 +480,7 @@ pub fn build_markdown_viewer(window: &ApplicationWindow) -> GtkBox {
             }
             ViewMode::Raw => {
                 raw_scroller.set_visible(true);
-                web_view.set_visible(false);
+                preview.set_visible(false);
             }
         }
     };

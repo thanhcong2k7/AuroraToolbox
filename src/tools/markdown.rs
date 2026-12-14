@@ -2,7 +2,7 @@ use std::path::Path;
 
 use gtk4::gio;
 use gtk4::prelude::FileExt;
-use pulldown_cmark::{Options, Parser, html};
+use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd, html};
 
 const MARKDOWN_CSS: &str = r#"
 :root {
@@ -255,6 +255,93 @@ pub fn base_uri_for_path(path: &Path) -> Option<String> {
     Some(uri_str)
 }
 
+/// Converts Markdown to clean plain text for platforms without an embedded HTML WebView.
+pub fn render_markdown_to_plain_preview(markdown: &str) -> String {
+    let mut options = Options::empty();
+    options.insert(Options::ENABLE_TABLES);
+    options.insert(Options::ENABLE_STRIKETHROUGH);
+    options.insert(Options::ENABLE_TASKLISTS);
+
+    let parser = Parser::new_ext(markdown, options);
+    let mut out = String::new();
+    let mut list_depths: Vec<Option<u64>> = Vec::new();
+    let mut link_dest: Option<String> = None;
+
+    for event in parser {
+        match event {
+            Event::Start(Tag::Heading { level, .. }) => {
+                if !out.is_empty() && !out.ends_with("\n\n") {
+                    out.push('\n');
+                }
+                for _ in 0..(level as usize) {
+                    out.push('#');
+                }
+                out.push(' ');
+            }
+            Event::End(TagEnd::Heading(_)) => out.push_str("\n\n"),
+            Event::Start(Tag::Paragraph) => {}
+            Event::End(TagEnd::Paragraph) => out.push_str("\n\n"),
+            Event::Start(Tag::BlockQuote(_)) => out.push_str("> "),
+            Event::End(TagEnd::BlockQuote(_)) => out.push('\n'),
+            Event::Start(Tag::List(start)) => list_depths.push(start),
+            Event::End(TagEnd::List(_)) => {
+                list_depths.pop();
+                if list_depths.is_empty() {
+                    out.push('\n');
+                }
+            }
+            Event::Start(Tag::Item) => {
+                let indent = "  ".repeat(list_depths.len().saturating_sub(1));
+                out.push_str(&indent);
+                match list_depths.last_mut() {
+                    Some(Some(num)) => {
+                        out.push_str(&format!("{num}. "));
+                        *num += 1;
+                    }
+                    _ => out.push_str("• "),
+                }
+            }
+            Event::End(TagEnd::Item) => {
+                if !out.ends_with('\n') {
+                    out.push('\n');
+                }
+            }
+            Event::Start(Tag::CodeBlock(_)) => out.push_str("```\n"),
+            Event::End(TagEnd::CodeBlock) => {
+                if !out.ends_with('\n') {
+                    out.push('\n');
+                }
+                out.push_str("```\n\n");
+            }
+            Event::Start(Tag::Link { dest_url, .. }) => {
+                link_dest = Some(dest_url.to_string());
+            }
+            Event::End(TagEnd::Link) => {
+                if let Some(dest) = link_dest.take()
+                    && !dest.is_empty()
+                {
+                    out.push_str(&format!(" ({dest})"));
+                }
+            }
+            Event::Text(text) => out.push_str(&text),
+            Event::Code(code) => {
+                out.push('`');
+                out.push_str(&code);
+                out.push('`');
+            }
+            Event::SoftBreak => out.push(' '),
+            Event::HardBreak => out.push('\n'),
+            Event::Rule => out.push_str("---\n\n"),
+            Event::TaskListMarker(checked) => {
+                out.push_str(if checked { "[x] " } else { "[ ] " });
+            }
+            _ => {}
+        }
+    }
+
+    out.trim_end().to_string()
+}
+
 /// Returns `(lines, words)` for the given Markdown text.
 pub fn document_stats(markdown: &str) -> (usize, usize) {
     if markdown.is_empty() {
@@ -268,7 +355,6 @@ pub fn document_stats(markdown: &str) -> (usize, usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
 
     #[test]
     fn renders_headings_emphasis_links_and_code() {
@@ -312,8 +398,19 @@ mod tests {
 
     #[test]
     fn builds_base_uri_with_trailing_slash() {
-        let path = PathBuf::from("/tmp/example/README.md");
+        let path = std::env::temp_dir().join("aurora_readme.md");
         let uri = base_uri_for_path(&path).expect("parent exists");
-        assert_eq!(uri, "file:///tmp/example/");
+        assert!(uri.starts_with("file://"));
+        assert!(uri.ends_with('/'));
+    }
+
+    #[test]
+    fn renders_plain_preview_cleanly() {
+        let md = "# Heading\n\n- [x] Task one\n- See [Docs](https://example.com)\n\n```rust\nlet x = 1;\n```";
+        let plain = render_markdown_to_plain_preview(md);
+        assert!(plain.contains("# Heading"));
+        assert!(plain.contains("[x] Task one"));
+        assert!(plain.contains("Docs (https://example.com)"));
+        assert!(plain.contains("let x = 1;"));
     }
 }
