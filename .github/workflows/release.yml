@@ -36,7 +36,15 @@ jobs:
 
       - name: Install GTK4, WebKitGTK 6.0, and ALSA development libraries
         run: |
-          sudo apt-get update
+          sudo apt-get update || true
+          if ! apt-cache show libgtk-4-dev >/dev/null 2>&1; then
+            cat <<'EOF' | sudo tee /etc/apt/sources.list.d/ubuntu-fallback.list >/dev/null
+          deb http://archive.ubuntu.com/ubuntu noble main universe
+          deb http://archive.ubuntu.com/ubuntu noble-updates main universe
+          deb http://security.ubuntu.com/ubuntu noble-security main universe
+          EOF
+            sudo apt-get update
+          fi
           sudo apt-get install -y \
             libgtk-4-dev \
             libwebkitgtk-6.0-dev \
