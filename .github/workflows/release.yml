@@ -121,46 +121,33 @@ jobs:
             fetch --no-tags --depth=1 origin "${GITHUB_REF}"
           git checkout --detach FETCH_HEAD
 
-      - name: Set up MSYS2 (GTK4 & MinGW-w64 toolchain)
+      - name: Set up MSYS2 (GTK4 & UCRT64 toolchain)
         uses: msys2/setup-msys2@v2
         with:
-          msystem: MINGW64
+          msystem: UCRT64
           update: true
           install: >-
-            mingw-w64-x86_64-gcc
-            mingw-w64-x86_64-pkgconf
-            mingw-w64-x86_64-gtk4
-            mingw-w64-x86_64-librsvg
-
-      - name: Setup Rust toolchain (GNU)
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: stable-x86_64-pc-windows-gnu
-          components: clippy
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-gtk4
+            mingw-w64-ucrt-x86_64-librsvg
+            mingw-w64-ucrt-x86_64-rust
 
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@v2
 
       - name: Run unit tests (Windows)
         shell: msys2 {0}
-        run: |
-          CARGO_BIN="$(cygpath -u "${CARGO_HOME:-$USERPROFILE/.cargo}")/bin"
-          export PATH="${CARGO_BIN}:$PATH"
-          cargo test --locked
+        run: cargo test --locked
 
       - name: Run Clippy (Windows)
         shell: msys2 {0}
-        run: |
-          CARGO_BIN="$(cygpath -u "${CARGO_HOME:-$USERPROFILE/.cargo}")/bin"
-          export PATH="${CARGO_BIN}:$PATH"
-          cargo clippy --locked --all-targets -- -D warnings
+        run: cargo clippy --locked --all-targets -- -D warnings
 
       - name: Build & bundle Windows release archive
         id: package
         shell: msys2 {0}
         run: |
-          CARGO_BIN="$(cygpath -u "${CARGO_HOME:-$USERPROFILE/.cargo}")/bin"
-          export PATH="${CARGO_BIN}:$PATH"
           cargo build --locked --release
           strip target/release/aurora-toolbox.exe
 
@@ -177,29 +164,29 @@ jobs:
           cp assets/logo.png "${STAGE_DIR}/assets/"
           cp README.md "${STAGE_DIR}/"
 
-          # Bundle MinGW64 GTK4, gdk-pixbuf loader, and runtime DLL dependencies
+          # Bundle UCRT64 GTK4, gdk-pixbuf loader, and runtime DLL dependencies
           {
             ldd target/release/aurora-toolbox.exe
-            ldd /mingw64/lib/gdk-pixbuf-2.0/*/loaders/*.dll 2>/dev/null || true
-          } | awk '/=> \/mingw64\/bin\// { print $3 }' \
+            ldd /ucrt64/lib/gdk-pixbuf-2.0/*/loaders/*.dll 2>/dev/null || true
+          } | awk '/=> \/ucrt64\/bin\// { print $3 }' \
             | sort -u \
             | xargs -r -I{} cp -u "{}" "${STAGE_DIR}/"
 
-          for helper in /mingw64/bin/gdbus.exe /mingw64/bin/gspawn-win64-helper*.exe; do
+          for helper in /ucrt64/bin/gdbus.exe /ucrt64/bin/gspawn-win64-helper*.exe; do
             if [ -f "$helper" ]; then
               cp -u "$helper" "${STAGE_DIR}/"
             fi
           done
 
-          if [ -d /mingw64/share/glib-2.0/schemas ]; then
-            cp -r /mingw64/share/glib-2.0/schemas "${STAGE_DIR}/share/glib-2.0/"
+          if [ -d /ucrt64/share/glib-2.0/schemas ]; then
+            cp -r /ucrt64/share/glib-2.0/schemas "${STAGE_DIR}/share/glib-2.0/"
           fi
-          if [ -d /mingw64/lib/gdk-pixbuf-2.0 ]; then
-            cp -r /mingw64/lib/gdk-pixbuf-2.0 "${STAGE_DIR}/lib/"
+          if [ -d /ucrt64/lib/gdk-pixbuf-2.0 ]; then
+            cp -r /ucrt64/lib/gdk-pixbuf-2.0 "${STAGE_DIR}/lib/"
           fi
           for theme in Adwaita hicolor; do
-            if [ -d "/mingw64/share/icons/${theme}" ]; then
-              cp -r "/mingw64/share/icons/${theme}" "${STAGE_DIR}/share/icons/"
+            if [ -d "/ucrt64/share/icons/${theme}" ]; then
+              cp -r "/ucrt64/share/icons/${theme}" "${STAGE_DIR}/share/icons/"
             fi
           done
 
