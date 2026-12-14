@@ -4,6 +4,7 @@ use gtk4::gio;
 use gtk4::prelude::FileExt;
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd, html};
 
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 const MARKDOWN_CSS: &str = r#"
 :root {
     color-scheme: light dark;
@@ -196,6 +197,7 @@ kbd {
 "#;
 
 /// Renders a Markdown string into a complete styled HTML5 document.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn render_markdown_to_html(markdown: &str) -> String {
     let options = Options::ENABLE_TABLES
         | Options::ENABLE_FOOTNOTES
@@ -212,6 +214,7 @@ pub fn render_markdown_to_html(markdown: &str) -> String {
 }
 
 /// Renders the initial empty-state welcome card in HTML.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn render_welcome_html() -> String {
     let body = r#"
 <section class="welcome-card">
@@ -228,6 +231,7 @@ pub fn render_welcome_html() -> String {
     wrap_html(body)
 }
 
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn wrap_html(body: &str) -> String {
     format!(
         r#"<!DOCTYPE html>

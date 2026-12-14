@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 pub const SERVICE_NAME: &str = "aurora-toolbox-reminders.service";
 #[cfg(not(target_os = "windows"))]
 const SYSTEM_SERVICE_PATH: &str = "/usr/lib/systemd/user/aurora-toolbox-reminders.service";
+#[cfg_attr(target_os = "windows", allow(dead_code))]
 const SYSTEM_ICON_PATH: &str = "/usr/share/icons/hicolor/512x512/apps/com.auroratoolbox.app.png";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -403,6 +404,7 @@ fn xdg_config_home() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
+#[cfg_attr(target_os = "windows", allow(dead_code))]
 fn xdg_data_home() -> PathBuf {
     std::env::var_os("XDG_DATA_HOME")
         .or_else(|| std::env::var_os("LOCALAPPDATA"))
@@ -538,6 +540,7 @@ pub fn save_calendar_preserving_notified(path: &Path, data: &CalendarData) -> Re
     save_calendar_data(path, &merged)
 }
 
+#[cfg_attr(target_os = "windows", allow(dead_code))]
 pub fn ensure_notification_icon() -> Option<PathBuf> {
     let system_icon = Path::new(SYSTEM_ICON_PATH);
     if system_icon.exists() {
@@ -734,6 +737,7 @@ pub fn run_reminder_daemon() -> Result<(), String> {
     }
 }
 
+#[cfg_attr(target_os = "windows", allow(dead_code))]
 pub fn render_systemd_unit(exec_path: &str) -> String {
     format!(
         "[Unit]\n\
