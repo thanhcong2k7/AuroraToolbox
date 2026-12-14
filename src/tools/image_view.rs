@@ -1759,15 +1759,7 @@ pub fn build_image_view(window: &ApplicationWindow) -> GtkBox {
     }
 
     {
-        let batch_files = batch_files;
-        let batch_output_dir = batch_output_dir;
         let checks = conv_fmt_checks;
-        let current_image = current_image;
-        let original_meta = original_meta;
-        let conv_q_scale = conv_q_scale;
-        let conv_overwrite_chk = conv_overwrite_chk;
-        let conv_run_btn = conv_run_btn.clone();
-        let conv_result_lbl = conv_result_lbl;
         let st = status_lbl.clone();
 
         conv_run_btn.connect_clicked(move |btn| {

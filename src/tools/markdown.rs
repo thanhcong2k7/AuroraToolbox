@@ -256,6 +256,7 @@ pub fn base_uri_for_path(path: &Path) -> Option<String> {
 }
 
 /// Converts Markdown to clean plain text for platforms without an embedded HTML WebView.
+#[cfg_attr(target_os = "linux", allow(dead_code))]
 pub fn render_markdown_to_plain_preview(markdown: &str) -> String {
     let mut options = Options::empty();
     options.insert(Options::ENABLE_TABLES);
