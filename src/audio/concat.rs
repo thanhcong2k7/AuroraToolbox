@@ -1,10 +1,10 @@
 use std::f64::consts::FRAC_PI_2;
 use std::fs::File;
-use std::io::{BufWriter, Write};
+use std::io::{BufWriter, Read, Write};
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::thread;
 
 use crate::audio::buffer::{AudioBuffer, build_peaks_cache};
 use crate::audio::markers::Marker;
@@ -891,47 +891,46 @@ pub fn compute_timeline_layout(clips: &[AudioClip]) -> TimelineLayout {
     }
 }
 
-pub fn resample_channel(samples: &[f32], src_sr: u32, dst_sr: u32) -> Vec<f32> {
-    if samples.is_empty() || src_sr == 0 || dst_sr == 0 || src_sr == dst_sr {
-        return samples.to_vec();
+#[inline]
+fn sample_at_resampling(samples: &[f32], out_rel_idx: usize, src_sr: u32, dst_sr: u32) -> f32 {
+    if samples.is_empty() {
+        return 0.0;
+    }
+    if src_sr == dst_sr || src_sr == 0 || dst_sr == 0 {
+        return samples.get(out_rel_idx).copied().unwrap_or(0.0);
     }
     let ratio = (src_sr as f64) / (dst_sr as f64);
-    let out_len = (((samples.len() as f64) * (dst_sr as f64)) / (src_sr as f64))
-        .round()
-        .max(1.0) as usize;
     let last_idx = samples.len() - 1;
-    let mut out = Vec::with_capacity(out_len);
-
-    for i in 0..out_len {
-        let src_pos = (i as f64) * ratio;
-        let idx0 = (src_pos.floor() as usize).min(last_idx);
-        let idx1 = (idx0 + 1).min(last_idx);
-        let frac = (src_pos - (idx0 as f64)).clamp(0.0, 1.0) as f32;
-        let s0 = samples[idx0];
-        let s1 = samples[idx1];
-        out.push(s0 + (s1 - s0) * frac);
-    }
-
-    out
+    let src_pos = (out_rel_idx as f64) * ratio;
+    let idx0 = (src_pos.floor() as usize).min(last_idx);
+    let idx1 = (idx0 + 1).min(last_idx);
+    let frac = (src_pos - (idx0 as f64)).clamp(0.0, 1.0) as f32;
+    let s0 = samples[idx0];
+    let s1 = samples[idx1];
+    s0 + (s1 - s0) * frac
 }
 
-pub fn render_timeline(
+struct ClipMixPlan {
+    clip_idx: usize,
+    src_sr: u32,
+    start_src_sample: usize,
+    end_src_sample: usize,
+    start_out_idx: usize,
+    end_out_idx: usize,
+    eff_dur: f64,
+    fade_in_dur: f64,
+    fade_out_dur: f64,
+    clip_gain: f32,
+    fade_curve: FadeCurve,
+}
+
+fn build_mix_plans(
     clips: &[AudioClip],
-    target_sample_rate: Option<u32>,
-    output_name: &str,
-) -> Result<AudioBuffer, String> {
-    if clips.is_empty() {
-        return Err("Add at least one audio track before rendering".to_string());
-    }
-
-    let sr = target_sample_rate
-        .filter(|&r| r > 0)
-        .unwrap_or_else(|| clips[0].source.sample_rate.max(8_000));
-    let layout = compute_timeline_layout(clips);
-    let total_samples = ((layout.total_duration * (sr as f64)).ceil() as usize).max(1);
-
-    let mut out_left = vec![0.0_f32; total_samples];
-    let mut out_right = vec![0.0_f32; total_samples];
+    layout: &TimelineLayout,
+    sr: u32,
+    total_samples: usize,
+) -> Vec<ClipMixPlan> {
+    let mut plans = Vec::with_capacity(clips.len());
 
     for (idx, clip) in clips.iter().enumerate() {
         let placement = &layout.placements[idx];
@@ -942,28 +941,31 @@ pub fn render_timeline(
 
         let src = &clip.source;
         let src_sr = src.sample_rate.max(1);
-        let start_src_sample = ((clip.trim_start * (src_sr as f64)).round() as usize)
-            .min(src.left.len().min(src.right.len()));
-        let end_src_sample = ((clip.trim_end * (src_sr as f64)).round() as usize)
-            .min(src.left.len().min(src.right.len()));
+        let max_src = src.left.len().min(src.right.len());
+        let start_src_sample = ((clip.trim_start * (src_sr as f64)).round() as usize).min(max_src);
+        let end_src_sample = ((clip.trim_end * (src_sr as f64)).round() as usize).min(max_src);
         if end_src_sample <= start_src_sample {
             continue;
         }
 
-        let raw_l = &src.left[start_src_sample..end_src_sample];
-        let raw_r = &src.right[start_src_sample..end_src_sample];
-
-        let (clip_l, clip_r) = if src_sr == sr {
-            (raw_l.to_vec(), raw_r.to_vec())
+        let raw_len = end_src_sample - start_src_sample;
+        let clip_len_samples = if src_sr == sr {
+            raw_len
         } else {
-            (
-                resample_channel(raw_l, src_sr, sr),
-                resample_channel(raw_r, src_sr, sr),
-            )
+            (((raw_len as f64) * (sr as f64)) / (src_sr as f64))
+                .round()
+                .max(1.0) as usize
         };
-
-        let clip_len_samples = clip_l.len().min(clip_r.len());
         if clip_len_samples == 0 {
+            continue;
+        }
+
+        let start_out_idx = (placement.timeline_start * (sr as f64)).round() as usize;
+        if start_out_idx >= total_samples {
+            continue;
+        }
+        let end_out_idx = start_out_idx.saturating_add(clip_len_samples).min(total_samples);
+        if end_out_idx <= start_out_idx {
             continue;
         }
 
@@ -980,34 +982,97 @@ pub fn render_timeline(
             fade_out_dur *= scale;
         }
 
-        let clip_gain = 10.0_f32.powf((clip.gain_db as f32) / 20.0);
-        let start_out_idx = (placement.timeline_start * (sr as f64)).round() as usize;
+        plans.push(ClipMixPlan {
+            clip_idx: idx,
+            src_sr,
+            start_src_sample,
+            end_src_sample,
+            start_out_idx,
+            end_out_idx,
+            eff_dur,
+            fade_in_dur,
+            fade_out_dur,
+            clip_gain: 10.0_f32.powf((clip.gain_db as f32) / 20.0),
+            fade_curve: clip.fade_curve,
+        });
+    }
 
-        for s in 0..clip_len_samples {
-            let out_idx = start_out_idx + s;
-            if out_idx >= total_samples {
-                break;
-            }
+    plans
+}
+
+fn mix_range_into(
+    clips: &[AudioClip],
+    plans: &[ClipMixPlan],
+    range_start: usize,
+    range_end: usize,
+    sr: u32,
+    dst_l: &mut [f32],
+    dst_r: &mut [f32],
+) {
+    let chunk_len = range_end.saturating_sub(range_start);
+    dst_l[..chunk_len].fill(0.0);
+    dst_r[..chunk_len].fill(0.0);
+
+    for plan in plans {
+        if plan.end_out_idx <= range_start || plan.start_out_idx >= range_end {
+            continue;
+        }
+        let src = &clips[plan.clip_idx].source;
+        let raw_l = &src.left[plan.start_src_sample..plan.end_src_sample];
+        let raw_r = &src.right[plan.start_src_sample..plan.end_src_sample];
+
+        let ov_start = range_start.max(plan.start_out_idx);
+        let ov_end = range_end.min(plan.end_out_idx);
+
+        for out_idx in ov_start..ov_end {
+            let s = out_idx - plan.start_out_idx;
+            let dst_idx = out_idx - range_start;
             let t_clip = (s as f64) / (sr as f64);
-            let mut env = clip_gain;
+            let mut env = plan.clip_gain;
 
-            if fade_in_dur > 1e-6 && t_clip < fade_in_dur {
-                env *= clip.fade_curve.fade_in_gain(t_clip / fade_in_dur);
+            if plan.fade_in_dur > 1e-6 && t_clip < plan.fade_in_dur {
+                env *= plan.fade_curve.fade_in_gain(t_clip / plan.fade_in_dur);
             }
-            let rem = eff_dur - t_clip;
-            if fade_out_dur > 1e-6 && rem < fade_out_dur {
-                let progress = 1.0 - (rem / fade_out_dur);
-                env *= clip.fade_curve.fade_out_gain(progress);
+            let rem = plan.eff_dur - t_clip;
+            if plan.fade_out_dur > 1e-6 && rem < plan.fade_out_dur {
+                let progress = 1.0 - (rem / plan.fade_out_dur);
+                env *= plan.fade_curve.fade_out_gain(progress);
             }
 
-            out_left[out_idx] += clip_l[s] * env;
-            out_right[out_idx] += clip_r[s] * env;
+            let sl = sample_at_resampling(raw_l, s, plan.src_sr, sr);
+            let sr_val = sample_at_resampling(raw_r, s, plan.src_sr, sr);
+            dst_l[dst_idx] += sl * env;
+            dst_r[dst_idx] += sr_val * env;
         }
     }
 
-    for s in out_left.iter_mut().chain(out_right.iter_mut()) {
+    for s in dst_l[..chunk_len]
+        .iter_mut()
+        .chain(dst_r[..chunk_len].iter_mut())
+    {
         *s = s.clamp(-1.0, 1.0);
     }
+}
+
+pub fn render_timeline(
+    clips: &[AudioClip],
+    target_sample_rate: Option<u32>,
+    output_name: &str,
+) -> Result<AudioBuffer, String> {
+    if clips.is_empty() {
+        return Err("Add at least one audio track before rendering".to_string());
+    }
+
+    let sr = target_sample_rate
+        .filter(|&r| r > 0)
+        .unwrap_or_else(|| clips[0].source.sample_rate.max(8_000));
+    let layout = compute_timeline_layout(clips);
+    let total_samples = ((layout.total_duration * (sr as f64)).ceil() as usize).max(1);
+    let plans = build_mix_plans(clips, &layout, sr, total_samples);
+
+    let mut out_left = vec![0.0_f32; total_samples];
+    let mut out_right = vec![0.0_f32; total_samples];
+    mix_range_into(clips, &plans, 0, total_samples, sr, &mut out_left, &mut out_right);
 
     let peaks = build_peaks_cache(&out_left, &out_right, 256);
     Ok(AudioBuffer {
@@ -1021,22 +1086,22 @@ pub fn render_timeline(
     })
 }
 
-pub fn write_wav_pcm16(path: &Path, buf: &AudioBuffer) -> Result<(), String> {
-    let n = buf.left.len().min(buf.right.len());
+fn write_wav_pcm16_header(
+    w: &mut impl Write,
+    sample_rate: u32,
+    total_samples: usize,
+) -> Result<(), String> {
     let num_channels: u16 = 2;
     let bits_per_sample: u16 = 16;
-    let sample_rate = buf.sample_rate.max(8_000);
-    let byte_rate = sample_rate * u32::from(num_channels) * u32::from(bits_per_sample / 8);
+    let sr = sample_rate.max(8_000);
+    let byte_rate = sr * u32::from(num_channels) * u32::from(bits_per_sample / 8);
     let block_align = num_channels * (bits_per_sample / 8);
-    let data_bytes = (n as u64) * u64::from(block_align);
+    let data_bytes = (total_samples as u64) * u64::from(block_align);
     let data_size_u32 = u32::try_from(data_bytes)
         .map_err(|_| "Exported audio exceeds 4 GiB RIFF WAV limit".to_string())?;
     let riff_size = data_size_u32
         .checked_add(36)
         .ok_or_else(|| "Exported audio exceeds 4 GiB RIFF WAV limit".to_string())?;
-
-    let file = File::create(path).map_err(|e| format!("Failed to create WAV file: {e}"))?;
-    let mut w = BufWriter::new(file);
 
     w.write_all(b"RIFF").map_err(|e| e.to_string())?;
     w.write_all(&riff_size.to_le_bytes())
@@ -1049,8 +1114,7 @@ pub fn write_wav_pcm16(path: &Path, buf: &AudioBuffer) -> Result<(), String> {
         .map_err(|e| e.to_string())?; // PCM
     w.write_all(&num_channels.to_le_bytes())
         .map_err(|e| e.to_string())?;
-    w.write_all(&sample_rate.to_le_bytes())
-        .map_err(|e| e.to_string())?;
+    w.write_all(&sr.to_le_bytes()).map_err(|e| e.to_string())?;
     w.write_all(&byte_rate.to_le_bytes())
         .map_err(|e| e.to_string())?;
     w.write_all(&block_align.to_le_bytes())
@@ -1060,59 +1124,177 @@ pub fn write_wav_pcm16(path: &Path, buf: &AudioBuffer) -> Result<(), String> {
     w.write_all(b"data").map_err(|e| e.to_string())?;
     w.write_all(&data_size_u32.to_le_bytes())
         .map_err(|e| e.to_string())?;
-
-    for i in 0..n {
-        let l = (buf.left[i].clamp(-1.0, 1.0) * 32767.0).round() as i16;
-        let r = (buf.right[i].clamp(-1.0, 1.0) * 32767.0).round() as i16;
-        w.write_all(&l.to_le_bytes()).map_err(|e| e.to_string())?;
-        w.write_all(&r.to_le_bytes()).map_err(|e| e.to_string())?;
-    }
-
-    w.flush().map_err(|e| format!("WAV flush failed: {e}"))?;
     Ok(())
 }
 
-pub fn export_audio_via_ffmpeg(path: &Path, buf: &AudioBuffer) -> Result<(), String> {
+fn encode_pcm16_chunk(left: &[f32], right: &[f32], pcm_bytes: &mut Vec<u8>) {
+    let n = left.len().min(right.len());
+    pcm_bytes.clear();
+    pcm_bytes.reserve(n * 4);
+    for i in 0..n {
+        let l = (left[i].clamp(-1.0, 1.0) * 32767.0).round() as i16;
+        let r = (right[i].clamp(-1.0, 1.0) * 32767.0).round() as i16;
+        pcm_bytes.extend_from_slice(&l.to_le_bytes());
+        pcm_bytes.extend_from_slice(&r.to_le_bytes());
+    }
+}
+
+const STREAM_CHUNK_SAMPLES: usize = 65_536;
+
+pub fn stream_render_to_wav_pcm16(
+    clips: &[AudioClip],
+    target_sample_rate: Option<u32>,
+    path: &Path,
+) -> Result<f64, String> {
+    if clips.is_empty() {
+        return Err("Add at least one audio track before exporting".to_string());
+    }
+
+    let sr = target_sample_rate
+        .filter(|&r| r > 0)
+        .unwrap_or_else(|| clips[0].source.sample_rate.max(8_000));
+    let layout = compute_timeline_layout(clips);
+    let total_samples = ((layout.total_duration * (sr as f64)).ceil() as usize).max(1);
+    let plans = build_mix_plans(clips, &layout, sr, total_samples);
+
+    let file = File::create(path).map_err(|e| format!("Failed to create WAV file: {e}"))?;
+    let mut w = BufWriter::new(file);
+    write_wav_pcm16_header(&mut w, sr, total_samples)?;
+
+    let mut chunk_l = vec![0.0_f32; STREAM_CHUNK_SAMPLES];
+    let mut chunk_r = vec![0.0_f32; STREAM_CHUNK_SAMPLES];
+    let mut pcm_bytes = Vec::with_capacity(STREAM_CHUNK_SAMPLES * 4);
+
+    let mut offset = 0usize;
+    while offset < total_samples {
+        let end = (offset + STREAM_CHUNK_SAMPLES).min(total_samples);
+        let len = end - offset;
+        mix_range_into(
+            clips,
+            &plans,
+            offset,
+            end,
+            sr,
+            &mut chunk_l[..len],
+            &mut chunk_r[..len],
+        );
+        encode_pcm16_chunk(&chunk_l[..len], &chunk_r[..len], &mut pcm_bytes);
+        w.write_all(&pcm_bytes).map_err(|e| format!("WAV write failed: {e}"))?;
+        offset = end;
+    }
+
+    w.flush().map_err(|e| format!("WAV flush failed: {e}"))?;
+    Ok((total_samples as f64) / (sr as f64))
+}
+
+pub fn stream_render_via_ffmpeg(
+    clips: &[AudioClip],
+    target_sample_rate: Option<u32>,
+    path: &Path,
+) -> Result<f64, String> {
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
         .map(|s| s.to_ascii_lowercase())
         .unwrap_or_default();
     if ext == "wav" {
-        return write_wav_pcm16(path, buf);
+        return stream_render_to_wav_pcm16(clips, target_sample_rate, path);
+    }
+    if clips.is_empty() {
+        return Err("Add at least one audio track before exporting".to_string());
     }
 
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let tmp_wav = std::env::temp_dir().join(format!(
-        "aurora_concat_tmp_{}_{}.wav",
-        std::process::id(),
-        stamp
-    ));
-    write_wav_pcm16(&tmp_wav, buf)?;
+    let sr = target_sample_rate
+        .filter(|&r| r > 0)
+        .unwrap_or_else(|| clips[0].source.sample_rate.max(8_000));
+    let layout = compute_timeline_layout(clips);
+    let total_samples = ((layout.total_duration * (sr as f64)).ceil() as usize).max(1);
+    let plans = build_mix_plans(clips, &layout, sr, total_samples);
 
-    let out = Command::new("ffmpeg")
-        .arg("-y")
-        .arg("-i")
-        .arg(&tmp_wav)
+    let mut child = Command::new("ffmpeg")
+        .args([
+            "-y",
+            "-nostats",
+            "-loglevel",
+            "error",
+            "-f",
+            "s16le",
+            "-ar",
+            &sr.to_string(),
+            "-ac",
+            "2",
+            "-i",
+            "pipe:0",
+        ])
         .arg(path)
-        .output();
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| {
+            format!(
+                "Failed to invoke ffmpeg ({e}). Install ffmpeg or export as .wav using pure Rust."
+            )
+        })?;
 
-    let _ = std::fs::remove_file(&tmp_wav);
+    let mut stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| "Failed to open ffmpeg stdin pipe".to_string())?;
+    let stderr = child.stderr.take();
+    let stderr_handle = thread::spawn(move || {
+        let mut msg = String::new();
+        if let Some(mut err_pipe) = stderr {
+            let _ = err_pipe.read_to_string(&mut msg);
+        }
+        msg
+    });
 
-    let output = out.map_err(|e| {
-        format!(
-            "Failed to invoke ffmpeg ({e}). Install ffmpeg or export as .wav using pure Rust."
-        )
-    })?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let tail = stderr.lines().last().unwrap_or("ffmpeg error");
+    let mut chunk_l = vec![0.0_f32; STREAM_CHUNK_SAMPLES];
+    let mut chunk_r = vec![0.0_f32; STREAM_CHUNK_SAMPLES];
+    let mut pcm_bytes = Vec::with_capacity(STREAM_CHUNK_SAMPLES * 4);
+
+    let mut write_err: Option<String> = None;
+    let mut offset = 0usize;
+    while offset < total_samples {
+        let end = (offset + STREAM_CHUNK_SAMPLES).min(total_samples);
+        let len = end - offset;
+        mix_range_into(
+            clips,
+            &plans,
+            offset,
+            end,
+            sr,
+            &mut chunk_l[..len],
+            &mut chunk_r[..len],
+        );
+        encode_pcm16_chunk(&chunk_l[..len], &chunk_r[..len], &mut pcm_bytes);
+        if let Err(err) = stdin.write_all(&pcm_bytes) {
+            write_err = Some(format!("ffmpeg pipe write failed: {err}"));
+            break;
+        }
+        offset = end;
+    }
+
+    drop(stdin);
+    let status = child
+        .wait()
+        .map_err(|e| format!("Failed waiting for ffmpeg: {e}"))?;
+    let err_output = stderr_handle.join().unwrap_or_default();
+
+    if !status.success() {
+        let tail = err_output
+            .lines()
+            .last()
+            .or(write_err.as_deref())
+            .unwrap_or("ffmpeg error");
         return Err(format!("ffmpeg export failed: {tail}"));
     }
-    Ok(())
+    if let Some(err) = write_err {
+        return Err(err);
+    }
+
+    Ok((total_samples as f64) / (sr as f64))
 }
 
 #[cfg(test)]
@@ -1389,11 +1571,36 @@ mod tests {
         );
 
         let tmp_wav = std::env::temp_dir().join(format!("aurora_concat_test_{}.wav", std::process::id()));
-        write_wav_pcm16(&tmp_wav, &rendered).unwrap();
+        stream_render_to_wav_pcm16(&tl.clips, Some(48_000), &tmp_wav).unwrap();
         let (decoded, _meta) = decode_audio_file(&tmp_wav).unwrap();
         let _ = std::fs::remove_file(&tmp_wav);
 
         assert_eq!(decoded.sample_rate, 48_000);
         assert!((decoded.duration_secs() - 3.5).abs() < 0.02);
+    }
+
+    #[test]
+    fn streaming_wav_matches_in_memory_render_bit_for_bit() {
+        let mut tl = ConcatTimeline::default();
+        let c1 = tl.insert_clip_at(0, "A".into(), sine_buffer("a.wav", 44_100, 2.5, 330.0));
+        let c2 = tl.insert_clip_at(1, "B".into(), sine_buffer("b.wav", 48_000, 2.0, 660.0));
+        tl.update_clip_params(c1, 0.2, 2.4, 0.3, 0.2, FadeCurve::EqualPower, 0.0, 0.0, -1.5)
+            .unwrap();
+        tl.update_clip_params(c2, 0.0, 1.8, 0.1, 0.3, FadeCurve::SmoothStep, 0.6, 0.0, 0.0)
+            .unwrap();
+
+        let rendered = render_timeline(&tl.clips, Some(48_000), "mem.wav").unwrap();
+        let mut expected_wav = Vec::new();
+        write_wav_pcm16_header(&mut expected_wav, rendered.sample_rate, rendered.left.len()).unwrap();
+        let mut pcm = Vec::new();
+        encode_pcm16_chunk(&rendered.left, &rendered.right, &mut pcm);
+        expected_wav.extend_from_slice(&pcm);
+
+        let tmp_wav = std::env::temp_dir().join(format!("aurora_stream_cmp_{}.wav", std::process::id()));
+        stream_render_to_wav_pcm16(&tl.clips, Some(48_000), &tmp_wav).unwrap();
+        let actual_wav = std::fs::read(&tmp_wav).unwrap();
+        let _ = std::fs::remove_file(&tmp_wav);
+
+        assert_eq!(actual_wav, expected_wav);
     }
 }

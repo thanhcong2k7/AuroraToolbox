@@ -20,42 +20,37 @@ pub struct RealtimeLevels {
     pub short_term_lufs: f64,
 }
 
-/// Resamples a mono signal to `target_sr` using linear interpolation.
-fn resample_linear(input: &[f32], src_sr: u32, target_sr: u32) -> Vec<f32> {
+/// Samples `input` at 48 kHz output index `idx_48k` using on-the-fly linear interpolation.
+#[inline]
+fn sample_at_48k(input: &[f32], src_sr: u32, idx_48k: usize) -> f32 {
     if input.is_empty() || src_sr == 0 {
-        return Vec::new();
+        return 0.0;
     }
-    if src_sr == target_sr {
-        return input.to_vec();
+    if src_sr == 48_000 {
+        return input.get(idx_48k).copied().unwrap_or(0.0);
     }
-
-    let out_len = ((input.len() as f64) * (target_sr as f64) / (src_sr as f64)).ceil() as usize;
-    let ratio = (src_sr as f64) / (target_sr as f64);
-    let mut out = Vec::with_capacity(out_len);
-
-    for i in 0..out_len {
-        let src_pos = (i as f64) * ratio;
-        let idx = src_pos.floor() as usize;
-        let frac = (src_pos - (idx as f64)) as f32;
-        let s0 = input.get(idx).copied().unwrap_or(0.0);
-        let s1 = input.get(idx + 1).copied().unwrap_or(s0);
-        out.push(s0 + (s1 - s0) * frac);
-    }
-    out
+    let ratio = (src_sr as f64) / 48_000.0;
+    let src_pos = (idx_48k as f64) * ratio;
+    let idx = src_pos.floor() as usize;
+    let frac = (src_pos - (idx as f64)) as f32;
+    let s0 = input.get(idx).copied().unwrap_or(0.0);
+    let s1 = input.get(idx + 1).copied().unwrap_or(s0);
+    s0 + (s1 - s0) * frac
 }
 
-/// Runs ITU-R BS.1770-4 K-weighted offline loudness analysis on `buffer`.
+/// Runs ITU-R BS.1770-4 K-weighted offline loudness analysis on `buffer` using streaming slices.
 pub fn analyze_full_track_lufs(buffer: &AudioBuffer) -> LufsResult {
     const TARGET_SR: u32 = 48_000;
-    let ch_count = if buffer.channels <= 1 { 1 } else { 2 };
-
-    let mut ch_48k: Vec<Vec<f32>> = Vec::with_capacity(ch_count);
-    ch_48k.push(resample_linear(&buffer.left, buffer.sample_rate, TARGET_SR));
-    if ch_count == 2 {
-        ch_48k.push(resample_linear(&buffer.right, buffer.sample_rate, TARGET_SR));
+    if buffer.left.is_empty() || buffer.sample_rate == 0 {
+        return LufsResult::default();
     }
 
-    let length_48k = ch_48k[0].len();
+    let length_48k = if buffer.sample_rate == TARGET_SR {
+        buffer.left.len()
+    } else {
+        ((buffer.left.len() as f64) * (TARGET_SR as f64) / (buffer.sample_rate as f64)).ceil()
+            as usize
+    };
     if length_48k == 0 {
         return LufsResult::default();
     }
@@ -68,28 +63,55 @@ pub fn analyze_full_track_lufs(buffer: &AudioBuffer) -> LufsResult {
     let b2 = [1.0_f64, -2.0, 1.0];
     let a2 = [1.0_f64, -1.99004745483398, 0.99007225036621];
 
-    let mut k_channels: Vec<Vec<f64>> = Vec::with_capacity(ch_count);
+    // 100ms slices (4800 samples at 48kHz)
+    let step_len = 4800_usize;
+    let total_slices = length_48k / step_len;
+    let mut sub_powers = vec![0.0_f64; total_slices];
+
     let mut sample_peak = 0.0_f64;
     let mut true_peak = 0.0_f64;
 
-    for raw in &ch_48k {
-        let mut out = Vec::with_capacity(raw.len());
+    let ch_count = if buffer.channels <= 1 { 1 } else { 2 };
+    let channels: [&[f32]; 2] = [&buffer.left, &buffer.right];
+
+    for raw in channels.into_iter().take(ch_count) {
+        let ch_len = if buffer.sample_rate == TARGET_SR {
+            raw.len()
+        } else {
+            ((raw.len() as f64) * (TARGET_SR as f64) / (buffer.sample_rate as f64)).ceil() as usize
+        };
+        if ch_len == 0 {
+            continue;
+        }
+
         let (mut x1_1, mut x2_1, mut y1_1, mut y2_1) = (0.0, 0.0, 0.0, 0.0);
         let (mut x1_2, mut x2_2, mut y1_2, mut y2_2) = (0.0, 0.0, 0.0, 0.0);
 
-        for (i, &sample) in raw.iter().enumerate() {
-            let x = sample as f64;
+        let mut p0 = 0.0_f64;
+        let mut p1 = 0.0_f64;
+        let mut curr_sample = sample_at_48k(raw, buffer.sample_rate, 0);
+
+        let mut slice_sum = 0.0_f64;
+        let mut slice_count = 0usize;
+        let mut slice_idx = 0usize;
+
+        for i in 0..ch_len {
+            let x = curr_sample as f64;
             let abs_x = x.abs();
             if abs_x > sample_peak {
                 sample_peak = abs_x;
             }
 
+            let next_sample = if i + 1 < ch_len {
+                sample_at_48k(raw, buffer.sample_rate, i + 1)
+            } else {
+                0.0
+            };
+
             // 4-point Catmull-Rom cubic interpolation for 4x oversampled True Peak
-            if i >= 2 && i + 1 < raw.len() {
-                let p0 = raw[i - 2] as f64;
-                let p1 = raw[i - 1] as f64;
+            if i >= 2 && i + 1 < ch_len {
                 let p2 = x;
-                let p3 = raw[i + 1] as f64;
+                let p3 = next_sample as f64;
                 for step in 1..4 {
                     let t = (step as f64) * 0.25;
                     let t2 = t * t;
@@ -118,27 +140,24 @@ pub fn analyze_full_track_lufs(buffer: &AudioBuffer) -> LufsResult {
             y2_2 = y1_2;
             y1_2 = y2;
 
-            out.push(y2);
+            if slice_idx < total_slices {
+                slice_sum += y2 * y2;
+                slice_count += 1;
+                if slice_count == step_len {
+                    sub_powers[slice_idx] += slice_sum / (step_len as f64);
+                    slice_sum = 0.0;
+                    slice_count = 0;
+                    slice_idx += 1;
+                }
+            }
+
+            p0 = p1;
+            p1 = x;
+            curr_sample = next_sample;
         }
-        k_channels.push(out);
     }
 
     true_peak = true_peak.max(sample_peak);
-
-    // 100ms slices (4800 samples at 48kHz)
-    let step_len = 4800_usize;
-    let total_slices = length_48k / step_len;
-    let mut sub_powers = Vec::with_capacity(total_slices);
-
-    for s in 0..total_slices {
-        let start = s * step_len;
-        let mut sum_sq = 0.0;
-        for ch in &k_channels {
-            let c_sum: f64 = ch[start..start + step_len].iter().map(|v| v * v).sum();
-            sum_sq += c_sum / (step_len as f64);
-        }
-        sub_powers.push(sum_sq);
-    }
 
     // 400ms blocks (4 slices)
     let mut block_powers = Vec::new();

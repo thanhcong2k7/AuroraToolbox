@@ -17,8 +17,8 @@ use gtk4::{FileChooserAction, FileChooserNative};
 use crate::audio::buffer::decode_audio_file;
 use crate::audio::concat::{
     AudioClip, ConcatTimeline, DeleteClipMarkerPolicy, FadeCurve, InteriorCutPolicy, MarkerAnchor,
-    ResolvedMarkerStatus, TrimmedMarkerPolicy, export_audio_via_ffmpeg, render_timeline,
-    write_wav_pcm16,
+    ResolvedMarkerStatus, TrimmedMarkerPolicy, render_timeline, stream_render_to_wav_pcm16,
+    stream_render_via_ffmpeg,
 };
 use crate::audio::markers::{
     export_csv, export_json, export_lrc, export_srt, format_short_time, format_time,
@@ -1567,8 +1567,7 @@ pub fn build_concat_view(window: &ApplicationWindow, session: &AudioSession) -> 
                 }
                 bg::run_task(
                     move || {
-                        let buf = render_timeline(&clips_c, None, "aurora_mix.wav")?;
-                        write_wav_pcm16(&path, &buf)?;
+                        stream_render_to_wav_pcm16(&clips_c, None, &path)?;
                         Ok(path)
                     },
                     move |res| {
@@ -1607,13 +1606,7 @@ pub fn build_concat_view(window: &ApplicationWindow, session: &AudioSession) -> 
                     }
                     bg::run_task(
                         move || {
-                            let name = path
-                                .file_name()
-                                .and_then(|s| s.to_str())
-                                .unwrap_or("aurora_mix")
-                                .to_string();
-                            let buf = render_timeline(&clips_c, None, &name)?;
-                            export_audio_via_ffmpeg(&path, &buf)?;
+                            stream_render_via_ffmpeg(&clips_c, None, &path)?;
                             Ok(path)
                         },
                         move |res| {
