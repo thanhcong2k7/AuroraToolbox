@@ -6,7 +6,7 @@ use std::sync::Arc;
 use crate::audio::buffer::{AudioBuffer, decode_audio_file, generate_demo_audio};
 use crate::audio::lufs::{LufsResult, analyze_full_track_lufs};
 use crate::audio::markers::{Marker, export_json, import_json, import_srt};
-use crate::audio::metadata::AudioMetadata;
+use crate::audio::metadata::{AudioMetadata, format_tech_info};
 use crate::audio::player::AudioPlayer;
 use crate::bg;
 
@@ -181,6 +181,41 @@ impl AudioSession {
                 }
             },
         );
+    }
+
+    /// Loads an already-rendered `AudioBuffer` and resolved markers straight into Audio Studio.
+    pub fn load_rendered_buffer(&self, buf: AudioBuffer, mut markers: Vec<Marker>) {
+        let mut meta = AudioMetadata::with_default_title(&buf.file_name);
+        meta.tech_info = format_tech_info(
+            buf.sample_rate,
+            buf.channels,
+            buf.duration_secs(),
+            buf.file_size,
+        );
+        markers.sort_by(|a, b| a.time.total_cmp(&b.time));
+        let next_marker_id = markers.iter().map(|m| m.id).max().unwrap_or(0) + 1;
+
+        let buf = Arc::new(buf);
+        {
+            let mut inner = self.inner.borrow_mut();
+            inner.load_generation += 1;
+            inner.player.stop();
+            inner.player.set_buffer(Some(buf.clone()));
+            inner.buffer = Some(buf.clone());
+            inner.metadata = meta;
+            inner.markers = markers;
+            inner.selected_marker_id = None;
+            inner.next_marker_id = next_marker_id;
+            inner.lufs = None;
+            inner.lufs_status = "Analyzing ITU-R BS.1770-4 (48 kHz)...".to_string();
+            inner.status_message = format!("Loaded {}", buf.file_name);
+        }
+
+        self.emit(SessionEvent::TrackLoaded);
+        self.emit(SessionEvent::MetadataChanged);
+        self.emit(SessionEvent::MarkersChanged);
+        self.emit(SessionEvent::LufsUpdated);
+        self.reanalyze_lufs_async();
     }
 
     pub fn reanalyze_lufs_async(&self) {

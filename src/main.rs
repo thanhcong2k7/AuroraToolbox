@@ -252,6 +252,18 @@ const APP_CSS: &str = r#"
     text-decoration: line-through;
     opacity: 0.58;
 }
+
+.marker-blend-badge {
+    background-color: alpha(#d29922, 0.2);
+    color: #e3b341;
+    border-color: alpha(#d29922, 0.45);
+}
+
+.marker-trimmed-badge {
+    background-color: alpha(#f85149, 0.18);
+    color: #ffa198;
+    border-color: alpha(#f85149, 0.4);
+}
 "#;
 
 fn register_app_icon(display: &gdk::Display) {

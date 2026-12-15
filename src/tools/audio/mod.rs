@@ -1,3 +1,4 @@
+pub mod concat_view;
 pub mod deck;
 pub mod lufs_view;
 pub mod metadata_view;

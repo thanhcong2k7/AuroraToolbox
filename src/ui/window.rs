@@ -10,7 +10,7 @@ use gtk4::{
 
 use crate::audio::session::AudioSession;
 use crate::tools::audio::{
-    deck, lufs_view, metadata_view, spectrum_view, stereo_view, waveform_markers,
+    concat_view, deck, lufs_view, metadata_view, spectrum_view, stereo_view, waveform_markers,
 };
 use crate::tools::totp::AuthenticatorStore;
 use crate::tools::{
@@ -119,12 +119,14 @@ pub fn build_window(app: &Application) -> ApplicationWindow {
     let spectrum_ext = spectrum_view::build_spectrum_view(&audio_session);
     let lufs_ext = lufs_view::build_lufs_view(&audio_session);
     let stereo_ext = stereo_view::build_stereo_view(&audio_session);
+    let concat_ext = concat_view::build_concat_view(&window, &audio_session);
 
     audio_stack.add_named(&waveform_ext.widget, Some("audio-waveform"));
     audio_stack.add_named(&metadata_ext, Some("audio-metadata"));
     audio_stack.add_named(&spectrum_ext.widget, Some("audio-spectrum"));
     audio_stack.add_named(&lufs_ext.widget, Some("audio-lufs"));
     audio_stack.add_named(&stereo_ext.widget, Some("audio-stereo"));
+    audio_stack.add_named(&concat_ext, Some("audio-concat"));
 
     audio_host.append(&audio_deck.widget);
     audio_host.append(&audio_stack);

@@ -1,4 +1,5 @@
 pub mod buffer;
+pub mod concat;
 pub mod dsp;
 pub mod lufs;
 pub mod markers;

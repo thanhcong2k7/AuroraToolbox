@@ -113,5 +113,11 @@ pub fn default_extensions() -> Vec<ExtensionInfo> {
             icon_name: "media-optical-symbolic",
             category: ExtensionCategory::AudioStudio,
         },
+        ExtensionInfo {
+            id: "audio-concat",
+            title: "Concat & Cutter",
+            icon_name: "edit-cut-symbolic",
+            category: ExtensionCategory::AudioStudio,
+        },
     ]
 }
