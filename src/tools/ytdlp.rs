@@ -209,21 +209,50 @@ pub enum DownloadUpdate {
     Finished(Result<String, String>),
 }
 
-fn find_binary(name: &str, fallbacks: &[&str]) -> Option<PathBuf> {
-    if let Some(path_var) = std::env::var_os("PATH") {
-        for dir in std::env::split_paths(&path_var) {
-            let candidate = dir.join(name);
-            if candidate.is_file() {
-                return Some(candidate);
+fn binary_candidates(name: &str, windows: bool) -> Vec<String> {
+    if windows {
+        vec![
+            format!("{name}.exe"),
+            format!("{name}.cmd"),
+            format!("{name}.bat"),
+            name.to_string(),
+        ]
+    } else {
+        vec![name.to_string()]
+    }
+}
+
+fn find_binary_in_dirs(name: &str, dirs: &[PathBuf], windows: bool) -> Option<PathBuf> {
+    let candidates = binary_candidates(name, windows);
+    for dir in dirs {
+        for cand in &candidates {
+            let path = dir.join(cand);
+            if path.is_file() {
+                return Some(path);
             }
         }
     }
-    if let Some(home) = std::env::var_os("HOME") {
-        let local = PathBuf::from(home).join(".local").join("bin").join(name);
-        if local.is_file() {
-            return Some(local);
+    None
+}
+
+fn find_binary(name: &str, fallbacks: &[&str]) -> Option<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(path_var) = std::env::var_os("PATH") {
+        dirs.extend(std::env::split_paths(&path_var));
+    }
+    if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
+        dirs.push(PathBuf::from(home).join(".local").join("bin"));
+    }
+    for fb in fallbacks {
+        if let Some(parent) = Path::new(fb).parent() {
+            dirs.push(parent.to_path_buf());
         }
     }
+
+    if let Some(found) = find_binary_in_dirs(name, &dirs, cfg!(windows)) {
+        return Some(found);
+    }
+
     for fb in fallbacks {
         let p = PathBuf::from(fb);
         if p.is_file() {
@@ -234,23 +263,32 @@ fn find_binary(name: &str, fallbacks: &[&str]) -> Option<PathBuf> {
 }
 
 pub fn find_yt_dlp() -> Option<PathBuf> {
-    find_binary("yt-dlp", &["/usr/local/bin/yt-dlp", "/usr/bin/yt-dlp"])
+    if cfg!(windows) {
+        find_binary("yt-dlp", &[])
+    } else {
+        find_binary("yt-dlp", &["/usr/local/bin/yt-dlp", "/usr/bin/yt-dlp"])
+    }
 }
 
 pub fn find_ffmpeg() -> Option<PathBuf> {
-    find_binary("ffmpeg", &["/usr/local/bin/ffmpeg", "/usr/bin/ffmpeg"])
+    if cfg!(windows) {
+        find_binary("ffmpeg", &[])
+    } else {
+        find_binary("ffmpeg", &["/usr/local/bin/ffmpeg", "/usr/bin/ffmpeg"])
+    }
 }
 
 pub fn detect_tools_summary() -> String {
     match (find_yt_dlp().is_some(), find_ffmpeg().is_some()) {
         (true, true) => "Ready (yt-dlp & ffmpeg available)".to_string(),
         (true, false) => "Ready (yt-dlp found; ffmpeg missing — format conversion limited)".to_string(),
+        (false, _) if cfg!(windows) => "yt-dlp not found on PATH".to_string(),
         (false, _) => "yt-dlp not found on PATH or ~/.local/bin".to_string(),
     }
 }
 
 pub fn default_downloads_dir() -> PathBuf {
-    if let Some(home) = std::env::var_os("HOME") {
+    if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
         let dl = PathBuf::from(&home).join("Downloads");
         if dl.is_dir() {
             return dl;
@@ -838,5 +876,34 @@ mod tests {
             Some("[ExtractAudio] Destination: track.mp3".to_string())
         );
         assert_eq!(parse_progress_line("   random debug output  "), None);
+    }
+
+    #[test]
+    fn finds_windows_exe_and_cmd_and_unix_binaries() {
+        let tmp = std::env::temp_dir().join(format!("aurora_bin_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let ytdlp_exe = tmp.join("yt-dlp.exe");
+        let ffmpeg_cmd = tmp.join("ffmpeg.cmd");
+        let unix_bin = tmp.join("yt-dlp");
+        std::fs::write(&ytdlp_exe, b"stub").unwrap();
+        std::fs::write(&ffmpeg_cmd, b"stub").unwrap();
+        std::fs::write(&unix_bin, b"stub").unwrap();
+
+        assert_eq!(
+            find_binary_in_dirs("yt-dlp", std::slice::from_ref(&tmp), true),
+            Some(ytdlp_exe)
+        );
+        assert_eq!(
+            find_binary_in_dirs("ffmpeg", std::slice::from_ref(&tmp), true),
+            Some(ffmpeg_cmd)
+        );
+        assert_eq!(
+            find_binary_in_dirs("yt-dlp", std::slice::from_ref(&tmp), false),
+            Some(unix_bin)
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }
