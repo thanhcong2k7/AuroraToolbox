@@ -504,24 +504,26 @@ pub fn realesrgan_install_dir() -> PathBuf {
 }
 
 pub fn find_realesrgan() -> Option<PathBuf> {
+    let bin_name = if cfg!(windows) {
+        "realesrgan-ncnn-vulkan.exe"
+    } else {
+        "realesrgan-ncnn-vulkan"
+    };
     if let Some(path_var) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&path_var) {
-            let candidate = dir.join("realesrgan-ncnn-vulkan");
+            let candidate = dir.join(bin_name);
             if candidate.is_file() {
                 return Some(candidate);
             }
         }
     }
-    if let Some(home) = std::env::var_os("HOME") {
-        let local = PathBuf::from(home)
-            .join(".local")
-            .join("bin")
-            .join("realesrgan-ncnn-vulkan");
+    if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
+        let local = PathBuf::from(home).join(".local").join("bin").join(bin_name);
         if local.is_file() {
             return Some(local);
         }
     }
-    let managed = realesrgan_install_dir().join("realesrgan-ncnn-vulkan");
+    let managed = realesrgan_install_dir().join(bin_name);
     if managed.is_file() {
         return Some(managed);
     }
